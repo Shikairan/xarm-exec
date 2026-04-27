@@ -7,7 +7,7 @@
 2. **像素坐标**（RealSense 单帧自动取深度与内参）：``align_view_by_translation`` / ``align_camera_to_pixel``，或 ``ArmMotion`` 上等价方法。
 3. **像素 + 深度 + RGB 内参**（不经过 RealSense 取流）：``align_pixel_depth_translate`` / ``align_pixel_depth_rotate``，或 ``ArmMotion`` 上等价方法。
 
-其它：沿光轴平移 ``move_along_optical_axis``；回到固定待机位 ``back_to_start_pose``（位姿见 ``BACK_TO_START_POSE_PARAMS``）；回到初始位 ``return_to_initial_tcp_pose``（优先读 ``callfunc/initial_tcp_pose.json``，由 ``test-tool/save_initial_tcp_pose.py`` 生成；缺省或无效时用 ``xarm_func.RETURN_TO_INITIAL_TCP_POSE_PARAMS``）；更底层请用 ``callfunc.xarm_func``。
+其它：沿光轴 ``move_along_optical_axis``（未注册 ``plan_depth_camera`` 时为固定位移 mm；已注册时为**目标深度 mm** 闭环，见该函数文档）；回到固定待机位 ``back_to_start_pose``；回到初始位 ``return_to_initial_tcp_pose``（优先 ``callfunc/initial_tcp_pose.json``）；更底层请用 ``callfunc.xarm_func``。
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from xarm.wrapper import XArmAPI
 
 from . import xarm_func
+from .plan_depth_camera import get_plan_depth_camera
 from .xarm_func import (
     align_tcp_to_pixel,
     align_tcp_to_pixel_from_realsense,
@@ -140,16 +141,46 @@ def move_along_optical_axis(
     **kwargs: Any,
 ) -> Tuple[int, Dict[str, Any]]:
     """
-    沿相机光轴（拍摄中心方向）平移：仅必填 **移动距离** ``distance_mm``（毫米），TCP 姿态不变。
+    沿相机光轴运动，TCP 姿态不变。
 
-    ``backward=True`` 沿光轴反向；``dry_run=True`` 只算目标位姿不运动。其余关键字转发 ``move_tcp_along_camera_optical_axis``（如 ``R_cam_in_tcp``）。
+    - **未注册** ``plan_depth_camera``（见 ``callfunc.plan_depth_camera``）时：``distance_mm`` 为沿光轴的**位移**（毫米），
+      ``backward`` / ``dry_run`` 等语义同 ``move_tcp_along_camera_optical_axis``。
+    - **已注册**深度源（如 ``server/main.py`` 在 ``RealSenseRgbUdpDepth.start()`` 后注册）时：``distance_mm`` 表示采样像素处
+      希望达到的**目标测距**（毫米），由深度帧闭环直至进入容差；可选 ``u``/``v``、``step_mm``、``tolerance_mm``、``max_iterations``。
     """
+    cam = get_plan_depth_camera()
+    kw = dict(kwargs)
+    u_raw = kw.pop("u", None)
+    v_raw = kw.pop("v", None)
+    u_i = None if u_raw is None else int(round(float(u_raw)))
+    v_i = None if v_raw is None else int(round(float(v_raw)))
+    step_mm = float(kw.pop("step_mm", 5.0))
+    tolerance_mm = float(kw.pop("tolerance_mm", 2.0))
+    max_iterations = int(kw.pop("max_iterations", 80))
+
+    if cam is not None:
+        return xarm_func.move_tcp_along_camera_optical_axis_to_target_depth(
+            arm,
+            cam,
+            float(distance_mm),
+            backward=backward,
+            dry_run=dry_run,
+            speed=speed,
+            wait=bool(kw.pop("wait", True)),
+            u=u_i,
+            v=v_i,
+            step_mm=step_mm,
+            tolerance_mm=tolerance_mm,
+            max_iterations=max_iterations,
+            **kw,
+        )
+
     return ArmMotion(arm).move_along_optical_axis(
         float(distance_mm),
         backward=backward,
         dry_run=dry_run,
         speed=speed,
-        **kwargs,
+        **kw,
     )
 
 

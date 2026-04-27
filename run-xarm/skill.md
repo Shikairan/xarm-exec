@@ -3,6 +3,7 @@ name: shikairan-run-xarm-nl-yolo-point
 description: >
   在 shikairan 仓库中，根据用户自然语言目标与 YOLO 一帧数据（推荐 v2：类名 -> 多个中心点 [[x,y],...]；
   或 v1：detections+xyxy；或裸字典仅含 centersByClass）编排 xArm：选点、对准光轴、沿光轴靠近。
+  move_along_optical_axis 在「未注册深度源」下为位移 mm，在 server+RealSense 同进程下可为目标测距 mm（见正文）。
   需 RealSense 与已使能机械臂。先中文要点，再唯一 fenced JSON 运动计划块。
 ---
 
@@ -25,7 +26,7 @@ description: >
 
 默认仓库已具备：
 
-- [`callfunc/Movement.py`](../callfunc/Movement.py)：`ArmMotion`、`align_view_by_translation`、`move_along_optical_axis`、`back_to_start_pose` 等。
+- [`callfunc/Movement.py`](../callfunc/Movement.py)：`ArmMotion`、`align_view_by_translation`、`move_along_optical_axis`（**位移 / 目标测距** 双语义，见下）、`back_to_start_pose` 等。
 - [`callfunc/tcp_pose_runner.py`](../callfunc/tcp_pose_runner.py)：`ACTION_HANDLERS`、`run_tcp_pose_plan`。
 - YOLO 侧常见两种形态：
   - **v2（推荐）**：一帧对象 **`centersByClass`**：键为类别名（如 `cup`、`apple`），值为若干 **中心点** `[[x,y], ...]`（像素，与图像分辨率一致，常见 1280×720）。
@@ -77,7 +78,7 @@ description: >
 | 字段 | 说明 |
 |------|------|
 | `dryRunFirst` | 默认建议 `true`：先 `dry_run` 对准再实动 |
-| `maxApproachMmPerStep` | 单次 `move_along_optical_axis` 毫米上限建议，默认 **25–30** |
+| `maxApproachMmPerStep` | 仅当 **`move_along_optical_axis` 为位移模式**（未注册深度源，见下文）时：单次沿光轴位移毫米上限建议，默认 **25–30** |
 | `imageWidth` / `imageHeight` | 默认 1280 / 720，用于 sanity check 像素中心 |
 
 ### 输入包示例（v2，推荐）
@@ -122,7 +123,9 @@ description: >
 5. **编排动作**（与 Movement 语义对齐）：
    - 先 **`get_tcp_pose`**（可选但推荐）。
    - **`align_view_by_translation`**：参数 `x`,`y` 为像素中心；若 `dryRunFirst` 为真，**第一步**对齐使用 `dry_run: true`，第二步再实动（或仅一步实动由你判断，须在中文中说明）。
-   - **`move_along_optical_axis`**：`distance_mm` **不超过** `maxApproachMmPerStep`；禁止单次超大值；可拆成多步在 `steps` 中重复多段小位移（每段仍受上限约束）。
+   - **`move_along_optical_axis`**：
+     - **位移模式**（常见：`test-tool/run_tcp_pose_plan`、未注册 `plan_depth_camera`）：`distance_mm` 为单次沿光轴位移，**不超过** `maxApproachMmPerStep`；禁止单次超大值；可拆成多步小位移。
+     - **目标测距模式**（仅 [`server/main.py`](../server/main.py) 同进程已 `set_plan_depth_camera`）：`distance_mm` 为希望达到的**前方测距毫米**（闭环至 `tolerance_mm`）；此时**不要**再用 `maxApproachMmPerStep` 约束 `distance_mm`，应改用 `params.step_mm` 控制单步；须在中文中写明「深度闭环到目标距离」。
    - 结束可再 **`get_tcp_pose`**；异常或用户要求回退时用 **`back_to_start_pose`**。
 6. **禁止**：在无可靠深度与 RGB 内参 dict 时调用 `align_pixel_depth_translate` / `align_pixel_depth_rotate`（见 Movement 文档）。
 
@@ -137,6 +140,7 @@ description: >
 
 - 中文要点里说的目标物、选中 **中心**（v2）或框（v1）、`(x,y)`，必须与 JSON 内 `selected` / `steps` 参数 **一致**。
 - 不要在中文里写「已靠近 50mm」，JSON 里却写 `distance_mm: 5`。
+- 写 `distance_mm` 时须与执行环境一致：**位移 mm** vs **目标测距 mm（server）**，不可混用同一数字两种语义。
 - 不要输出 **多个** JSON 块；**仅一个** fenced JSON。
 
 ## 强制输出格式
@@ -188,17 +192,36 @@ description: >
 - 常用 `action`：`get_tcp_pose`、`align_view_by_translation`、`move_along_optical_axis`、`back_to_start_pose`。
 - `align_view_by_translation` 的 `params` 使用键 **`x`/`y`**（像素），与 `Movement` 一致。
 
+### `move_along_optical_axis` 与执行环境
+
+同一 `action` 由是否注册深度相机（[`callfunc/plan_depth_camera`](../callfunc/plan_depth_camera.py)，[`server/main.py`](../server/main.py) 在 `RealSenseRgbUdpDepth.start()` 后 `set_plan_depth_camera(cam)`）决定 [`Movement.move_along_optical_axis`](../callfunc/Movement.py) 的语义：
+
+| 执行环境 | `distance_mm` 含义 | 常用 `params` |
+|----------|-------------------|---------------|
+| **未注册深度源**（如 `python test-tool/run_tcp_pose_plan.py …`） | 沿光轴 **单次位移**（毫米），TCP 姿态不变 | `backward`、`dry_run`、`speed`、`wait`、`R_cam_in_tcp` |
+| **已注册深度源**（`server/main.py` + 同进程 RealSense） | **目标测距**（毫米）：默认或给定 `(u,v)` 处读深度，小步闭环直至 `tolerance_mm` 内，**达标即停** | 同上；另可 `u`/`v`、`step_mm`（默认 5）、`tolerance_mm`（默认 2）、`max_iterations`（默认 80） |
+
+**本 Skill 默认**按 **位移模式** 编排（与多数本地跑 `run_tcp_pose_plan` 一致），`distance_mm` 遵守 `constraints.maxApproachMmPerStep`。**仅当**调用方明确约定计划 **只** 由 **`server/main.py`（Kafka + 已注册 RealSense）** 执行时，才用 **目标测距模式** 写 `distance_mm`，并在中文要点中写明。
+
 ### `needsUserConfirm`
 
 - 当语义或多框无法稳定决策时为 `true`，且 `plan.steps` 应只含安全步骤（如 `get_tcp_pose`）或为空数组，**不得**擅自发出大位移对齐指令。
 
-## 靠近幅度建议（类比 play-game 参数幅度）
+## 靠近幅度建议（位移模式；类比 play-game 参数幅度）
+
+以下仅当 **`move_along_optical_axis` 为单次位移**（未注册深度源）时适用：
 
 | 场景 | `move_along_optical_axis.distance_mm` |
 |------|----------------------------------------|
 | 首次实机靠近 | 建议 **10–25** |
 | 已确认对准良好 | 可到 **25–40**，仍不超过输入 `constraints.maxApproachMmPerStep` |
 | 证据弱 / 深度可能不准 | **0**（不靠近）或仅 `dry_run` |
+
+## 目标测距模式（仅 server 消费时）
+
+- `distance_mm`：期望采样点处**稳定测距**（毫米），由执行器闭环逼近；与「单次平移多少毫米」不是同一概念。
+- 建议在 `params` 中写 **`step_mm`**（如 **3–8**）限制每步位移；`u`/`v` 可与对准目标像素一致（默认图像中心）。
+- 详见 [`server/README.md`](../server/README.md) 中 Kafka 计划说明。
 
 ## 证据不足时的兜底
 
@@ -228,17 +251,17 @@ description: >
 
 - 输出除「中文要点 + 单个 JSON 块」之外的第三段大段解释（除非调用方协议另行要求）。
 - 编造不存在的 **类名键**、`centersByClass` 中的点或 `detections` 框。
-- 单次 `distance_mm` 极端值或跳过对准直接长距离沿轴移动。
+- 单次 `distance_mm` 极端值或跳过对准直接长距离沿轴移动；或在 **位移模式** 下把 `distance_mm` 写成目标测距语义（或与 server 目标测距模式混淆）。
 
 ## 优秀输出示例（结构示意，v2 输入）
 
 - 用户要「苹果」；`centersByClass.apple` 有两个中心，取 **距画面中心 (640,360) 更近** 的 `[687.43, 313.47]`（另一点更靠上缘）。
-- 先 dry_run 对准再实动，再分两小步各 20mm 沿光轴靠近。
+- 先 dry_run 对准再实动，再分两小步各 **20mm 沿光轴位移** 靠近（**位移模式**，适用于未注册深度源的 `run_tcp_pose_plan`）。
 
 ```json
 {
   "schemaVersion": "run-xarm-motion-plan/v1",
-  "summary": "选 apple 距画心较近的中心点，先 dry_run 对准再实动，再分两小步靠近。",
+  "summary": "选 apple 距画心较近的中心点，先 dry_run 对准再实动，再分两小步沿光轴位移靠近（每步 20mm，位移模式）。",
   "needsUserConfirm": false,
   "selected": {
     "class_name": "apple",
@@ -298,6 +321,8 @@ description: >
 }
 ```
 
+上例中 `move_along_optical_axis` 的 `distance_mm: 20` 表示 **两次各 20mm 位移**（位移模式）。若计划 **仅** 由 `server/main.py` 执行且已注册深度源，同一字段可改为 **目标测距 mm**，并建议增加 `step_mm` / `tolerance_mm` 等（见上文「目标测距模式」）。
+
 ## 更多用例（输入与期望）
 
 以下用例可与 [yolo-target-window.example.json](yolo-target-window.example.json) 及目录内 `example-*.json` 对照。
@@ -338,7 +363,7 @@ description: >
 
 **场景**：误靠太近或用户要求「退一点」。
 
-**期望**：`move_along_optical_axis` 中 **`backward": true`**，`distance_mm` 仍取小步。
+**期望**：**位移模式**下 `move_along_optical_axis` 中 **`backward": true`**，`distance_mm` 仍取小步。**目标测距模式**（server）下接近/远离由深度误差自动决定，`backward` 可被忽略；若需「远离」语义，应把目标 `distance_mm` 调大并依赖闭环后退。
 
 ### 用例 F：结束后回待机位
 

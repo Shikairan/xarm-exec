@@ -6,6 +6,8 @@
 
 步骤项除 ``action`` / ``params`` 外可含 ``note``、``description`` 等说明字段，运行器不读取。
 ``run_tcp_pose_plan`` 默认在 ``steps`` **前后**各自动调用一次 ``return_to_initial_tcp_pose``（优先 ``callfunc/initial_tcp_pose.json``，否则 ``xarm_func.RETURN_TO_INITIAL_TCP_POSE_PARAMS``）；若计划**首步**或**末步**已是 ``return_to_initial_tcp_pose``，则在对应端不再重复插入。
+
+``move_along_optical_axis`` 的 ``distance_mm`` 在进程内已 ``set_plan_depth_camera`` 时表示**目标测距（mm）**闭环，否则为**固定位移（mm）**；详见 ``Movement.move_along_optical_axis`` 与 ``server/README.md``。
 ``EXAMPLE_TCP_PLAN`` 覆盖其余 ``ACTION_HANDLERS`` 动作，默认 ``stop_on_error=False`` 便于缺 RealSense 时仍跑完 TCP 演示段。
 """
 

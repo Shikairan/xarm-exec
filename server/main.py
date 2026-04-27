@@ -31,6 +31,7 @@ if (_SDK / "xarm").is_dir() and str(_SDK) not in sys.path:
 
 from realsense_rgb_udp_depth import RealSenseRgbUdpDepth  # noqa: E402
 
+from callfunc.plan_depth_camera import clear_plan_depth_camera, set_plan_depth_camera  # noqa: E402
 from callfunc.tcp_pose_runner import run_tcp_pose_plan  # noqa: E402
 from xarm.wrapper import XArmAPI  # noqa: E402
 
@@ -153,6 +154,8 @@ def main() -> int:
         cam = RealSenseRgbUdpDepth(args.udp_url)
         cam.start()
         logger.info("推流已启动")
+        set_plan_depth_camera(cam)
+        logger.info("已注册深度源供 move_along_optical_axis 目标深度闭环使用")
 
         logger.info("连接机械臂 %s", args.arm_ip)
         arm = _setup_arm(args.arm_ip)
@@ -209,6 +212,7 @@ def main() -> int:
 
     finally:
         _shutdown = True
+        clear_plan_depth_camera()
         if consumer is not None:
             try:
                 consumer.close()

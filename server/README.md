@@ -43,13 +43,23 @@ python server/main.py \
 
 每条合法消息会**同步**执行完当前计划后再拉取下一条（单线程阻塞，避免计划交错）。
 
+### `move_along_optical_axis`（本进程内）
+
+`server/main.py` 在 `RealSenseRgbUdpDepth.start()` 成功后会调用 `callfunc.plan_depth_camera.set_plan_depth_camera(cam)`。在此状态下，计划中 **`action` 为 `move_along_optical_axis`** 时，**`params.distance_mm` 表示目标测距（毫米）**：在默认采样像素（彩色内参主点，无内参则用深度图中心）处读深度，沿相机光轴小步运动，直到读数进入 **`tolerance_mm`**（默认 2）以内或达到 **`max_iterations`**（默认 80）。
+
+可选 **`params`** 键：`u` / `v`（采样像素，整数）、`step_mm`（单步最大位移，默认 5）、`tolerance_mm`、`max_iterations`、`speed`、`wait`、`dry_run`（为 `true` 时只读一帧深度并返回差值，不运动）、`R_cam_in_tcp` 等（与 `Movement` 一致）。
+
+**未**通过本 server 启动、或未注册深度源时（例如本地 `test-tool/run_tcp_pose_plan.py`），`distance_mm` 仍为**沿光轴的固定位移**（毫米），与原先语义一致。
+
+**说明**：当前 `RealSenseRgbUdpDepth` 缓存的深度帧与彩色未做 `rs.align`，默认主点取样为工程近似；若深度在目标像素处为 0/无效，该步会失败（与 `align_view_by_translation` 类似）。
+
 ## 安全说明
 
 Kafka 消息会直接驱动机械臂运动。请仅在**可信网络**、**带 ACL 的 topic** 上使用，并限制生产端权限。
 
 ## 进程内顺序与退出
 
-1. 启动 `RealSenseRgbUdpDepth` 并 `start()`（推流成功后才创建 Kafka 消费者）。
+1. 启动 `RealSenseRgbUdpDepth` 并 `start()`，随后 `set_plan_depth_camera(cam)`；推流成功后才创建 Kafka 消费者。
 2. 连接机械臂：`motion_enable(True)`、`set_mode(0)`、`set_state(0)`。
 3. `KafkaConsumer.poll` 循环处理消息。
-4. 收到 `SIGINT`/`SIGTERM` 或异常退出时：**先关闭 Kafka 消费者**，再 **`RealSenseRgbUdpDepth.stop()`**，最后 **`arm.disconnect()`**。
+4. 收到 `SIGINT`/`SIGTERM` 或异常退出时：**`clear_plan_depth_camera()`**，再关闭 Kafka 消费者，再 **`RealSenseRgbUdpDepth.stop()`**，最后 **`arm.disconnect()`**。

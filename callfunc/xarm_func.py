@@ -30,6 +30,7 @@ __all__ = [
     "return_to_initial_tcp_pose",
     "pixel_to_base_live",
     "move_tcp_along_camera_optical_axis",
+    "move_tcp_along_camera_optical_axis_to_target_depth",
     "align_tcp_to_pixel",
     "align_tcp_to_pixel_from_realsense",
     "align_tcp_to_pixel_translate_only",
@@ -218,6 +219,164 @@ def move_tcp_along_camera_optical_axis(
     out["move_code"] = rcx
     out["dry_run"] = False
     return (0 if rcx == 0 else rcx), out
+
+
+def _median_depth_mm_at_pixel(
+    depth: np.ndarray,
+    ui: int,
+    vi: int,
+    scale: float,
+    *,
+    half: int = 1,
+) -> Tuple[int, float, str]:
+    """返回 (0, depth_mm, \"\") 或 (错误码, 0.0, 说明)。``scale`` 为米/原始深度单位。"""
+    if depth.ndim != 2:
+        return -1, 0.0, "depth frame must be 2d"
+    h, w = int(depth.shape[0]), int(depth.shape[1])
+    ui = max(0, min(w - 1, int(ui)))
+    vi = max(0, min(h - 1, int(vi)))
+    y0, y1 = max(0, vi - half), min(h, vi + half + 1)
+    x0, x1 = max(0, ui - half), min(w, ui + half + 1)
+    patch = np.asarray(depth[y0:y1, x0:x1], dtype=np.float64)
+    valid = patch > 0
+    if not np.any(valid):
+        return -3, 0.0, "invalid depth at pixel"
+    vals_m = patch[valid] * float(scale)
+    depth_mm = float(np.median(vals_m)) * 1000.0
+    return 0, depth_mm, ""
+
+
+def move_tcp_along_camera_optical_axis_to_target_depth(
+    arm: XArmAPI,
+    cam: Any,
+    target_depth_mm: float,
+    *,
+    backward: bool = False,
+    dry_run: bool = False,
+    speed: Optional[float] = None,
+    wait: bool = True,
+    u: Optional[int] = None,
+    v: Optional[int] = None,
+    step_mm: float = 5.0,
+    tolerance_mm: float = 2.0,
+    max_iterations: int = 80,
+    R_cam_in_tcp: Optional[Any] = None,
+    pose_is_radian: Optional[bool] = None,
+    **kwargs: Any,
+) -> Tuple[int, Dict[str, Any]]:
+    """
+    在已注册的深度源（如 ``RealSenseRgbUdpDepth``）下，沿相机光轴闭环运动，使采样像素处测得深度接近 ``target_depth_mm``（毫米）。
+
+    与 ``move_tcp_along_camera_optical_axis`` 的单次位移不同：本函数反复读深度并小步 ``set_tcp_pose``，直到
+    ``abs(depth_mm - target_depth_mm) <= tolerance_mm`` 或达到 ``max_iterations``。
+
+    ``dry_run=True`` 时只读一帧深度并返回当前读数与目标差，不运动。``backward`` 保留参数位，当前闭环方向由深度误差自动决定。
+    """
+    _ = backward
+    scale = float(cam.get_depth_scale())
+    intr = cam.get_color_intrinsics()
+
+    frame = cam.get_depth_blocking()
+    if frame is None:
+        return -1, {"error": "no depth frame", "control": "target_depth"}
+
+    h, w = int(frame.shape[0]), int(frame.shape[1])
+    if u is None or v is None:
+        if isinstance(intr, dict) and intr.get("width") and intr.get("height"):
+            ui = int(intr["width"]) // 2
+            vi = int(intr["height"]) // 2
+        else:
+            ui, vi = w // 2, h // 2
+    else:
+        ui, vi = int(u), int(v)
+
+    dc, depth_mm, err = _median_depth_mm_at_pixel(np.asarray(frame), ui, vi, scale)
+    if dc != 0:
+        return dc, {"error": err, "depth_m": depth_mm / 1000.0 if depth_mm else 0.0, "control": "target_depth"}
+
+    tgt = float(target_depth_mm)
+    tol = float(tolerance_mm)
+    step_max = float(step_mm)
+    trace: List[Dict[str, Any]] = []
+
+    if dry_run:
+        return 0, {
+            "dry_run": True,
+            "current_depth_mm": depth_mm,
+            "target_depth_mm": tgt,
+            "delta_mm": depth_mm - tgt,
+            "pixel": [ui, vi],
+            "control": "target_depth",
+        }
+
+    for it in range(int(max_iterations)):
+        fb = cam.get_depth_blocking()
+        if fb is None:
+            return -1, {"error": "no depth frame", "iterations": trace, "control": "target_depth"}
+        dc, depth_mm, err = _median_depth_mm_at_pixel(np.asarray(fb), ui, vi, scale)
+        if dc != 0:
+            return dc, {"error": err, "iterations": trace, "control": "target_depth"}
+        if abs(depth_mm - tgt) <= tol:
+            return 0, {
+                "final_depth_mm": depth_mm,
+                "target_depth_mm": tgt,
+                "iterations": trace,
+                "iteration_count": it,
+                "pixel": [ui, vi],
+                "control": "target_depth",
+            }
+
+        if depth_mm > tgt + tol:
+            gap = depth_mm - tgt
+            move_dist = min(step_max, max(gap - tol * 0.5, 0.3))
+            use_backward = False
+        else:
+            gap = tgt - depth_mm
+            move_dist = min(step_max, max(gap - tol * 0.5, 0.3))
+            use_backward = True
+
+        rcx, step_out = move_tcp_along_camera_optical_axis(
+            arm,
+            move_dist,
+            backward=use_backward,
+            R_cam_in_tcp=R_cam_in_tcp,
+            pose_is_radian=pose_is_radian,
+            speed=speed,
+            wait=wait,
+            dry_run=False,
+            **kwargs,
+        )
+        trace.append(
+            {
+                "i": it,
+                "depth_before_mm": depth_mm,
+                "step_mm": move_dist,
+                "backward": use_backward,
+                "move": step_out,
+                "arm_code": rcx,
+            }
+        )
+        if rcx != 0:
+            return int(rcx), {
+                "error": "move_tcp_along_camera_optical_axis failed",
+                "arm_code": rcx,
+                "iterations": trace,
+                "control": "target_depth",
+            }
+
+    fb_last = cam.get_depth_blocking()
+    if fb_last is not None:
+        dc_l, depth_last, _ = _median_depth_mm_at_pixel(np.asarray(fb_last), ui, vi, scale)
+        last_mm = depth_last if dc_l == 0 else None
+    else:
+        last_mm = None
+    return -4, {
+        "error": "max_iterations exceeded",
+        "last_depth_mm": last_mm,
+        "target_depth_mm": tgt,
+        "iterations": trace,
+        "control": "target_depth",
+    }
 
 
 def align_tcp_to_pixel(
