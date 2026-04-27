@@ -1,0 +1,355 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "play-game/opponent-window.schema.json",
+  "title": "Play Game Opponent Window",
+  "description": "用于 OpenClaw 游戏教练技能的固定输入结构。以最近 10 秒为默认观察窗口，每 10 秒刷新一次；当出现连续跳入、连续 DI、连续前压等明显模式变化时允许提前触发。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "sessionKey",
+    "generatedAt",
+    "window",
+    "trigger",
+    "opponent",
+    "yolo",
+    "engine"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "play-game-window/v1"
+    },
+    "sessionKey": {
+      "type": "string",
+      "description": "固定为 OpenClaw chat 的会话 key，例如 agent:main:main"
+    },
+    "generatedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "本次窗口汇总生成时间"
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "startAt",
+        "endAt",
+        "durationSec",
+        "refreshSec"
+      ],
+      "properties": {
+        "startAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "endAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "durationSec": {
+          "type": "integer",
+          "const": 10
+        },
+        "refreshSec": {
+          "type": "integer",
+          "const": 10
+        }
+      }
+    },
+    "trigger": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "reason"
+      ],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "scheduled",
+            "early"
+          ],
+          "description": "scheduled 表示按固定 10 秒周期触发；early 表示模式变化提前触发"
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "normal-refresh",
+            "连续跳入",
+            "连续DI",
+            "连续前压",
+            "连续空挥",
+            "连续防御",
+            "连续绿冲",
+            "其他明显模式变化"
+          ]
+        }
+      }
+    },
+    "opponent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "controllerSource",
+        "recentMoves",
+        "summary"
+      ],
+      "properties": {
+        "controllerSource": {
+          "type": "string",
+          "description": "用户手柄输入来源，例如 Real Gamepad P3 (winmm)"
+        },
+        "recentMoves": {
+          "type": "array",
+          "description": "最近 10 秒内的原始用户出招记录，按时间倒序或正序均可，但需要在实现中保持一致",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "seq",
+              "title",
+              "sequence",
+              "isoTime"
+            ],
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "title": {
+                "type": "string",
+                "description": "用户出招记录标题，例如 轻攻击、斗气迸发、绿冲(前前+重攻击)"
+              },
+              "meta": {
+                "type": "string"
+              },
+              "sequence": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "isoTime": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "summary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "totalMoves",
+            "namedMoveCounts",
+            "buttonCounts",
+            "directionCounts",
+            "patternFlags"
+          ],
+          "properties": {
+            "totalMoves": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "namedMoveCounts": {
+              "type": "object",
+              "description": "按招式名聚合的计数，例如 轻攻击: 5、斗气迸发: 2"
+            },
+            "buttonCounts": {
+              "type": "object",
+              "description": "按显示层按钮名聚合的计数，例如 轻攻击: 5、中攻击: 2、辅助: 1"
+            },
+            "directionCounts": {
+              "type": "object",
+              "description": "按方向类输入聚合的计数，例如 左: 3、右下摇杆: 4"
+            },
+            "patternFlags": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "连续跳入",
+                  "连续DI",
+                  "连续前压",
+                  "连续空挥",
+                  "连续绿冲",
+                  "近身防守偏多",
+                  "中距离试探偏多",
+                  "无明显固定模式"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "yolo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recentStates",
+        "summary"
+      ],
+      "properties": {
+        "recentStates": {
+          "type": "array",
+          "description": "最近 10 秒内从 YOLO 汇总出的状态片段",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "count"
+            ],
+            "properties": {
+              "label": {
+                "type": "string",
+                "enum": [
+                  "idle",
+                  "attack",
+                  "throw",
+                  "driveimpact",
+                  "driverush",
+                  "head",
+                  "cammy"
+                ]
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "summary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "dominantState",
+            "stateCounts",
+            "patternFlags"
+          ],
+          "properties": {
+            "dominantState": {
+              "type": "string"
+            },
+            "stateCounts": {
+              "type": "object",
+              "description": "各 YOLO 状态在最近 10 秒中的出现计数"
+            },
+            "patternFlags": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "连续跳入",
+                  "连续DI",
+                  "连续前压",
+                  "连续绿冲",
+                  "频繁投技",
+                  "频繁待机试探",
+                  "无明显固定模式"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "engine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "currentStyle",
+        "speedScale",
+        "latestAction",
+        "latestEvent",
+        "params"
+      ],
+      "properties": {
+        "currentStyle": {
+          "type": "string",
+          "enum": [
+            "cautious",
+            "aggressive",
+            "pro",
+            "noob",
+            "awakening"
+          ]
+        },
+        "speedScale": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 3.0
+        },
+        "latestAction": {
+          "type": "string"
+        },
+        "latestEvent": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "aggression",
+            "defense_bias",
+            "whiff_punish_bias",
+            "throw_bias",
+            "anti_air_bias",
+            "di_counter_bias",
+            "reaction_delay",
+            "randomness"
+          ],
+          "properties": {
+            "aggression": {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 1.0
+            },
+            "defense_bias": {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 1.0
+            },
+            "whiff_punish_bias": {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 1.0
+            },
+            "throw_bias": {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 1.0
+            },
+            "anti_air_bias": {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 1.0
+            },
+            "di_counter_bias": {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 1.0
+            },
+            "reaction_delay": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 24
+            },
+            "randomness": {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 1.0
+            }
+          }
+        }
+      }
+    }
+  }
+}

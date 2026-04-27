@@ -1,0 +1,122 @@
+{
+  "schemaVersion": "play-game-window/v1",
+  "sessionKey": "agent:main:main",
+  "generatedAt": "2026-03-18T14:52:10+08:00",
+  "window": {
+    "startAt": "2026-03-18T14:52:00+08:00",
+    "endAt": "2026-03-18T14:52:10+08:00",
+    "durationSec": 10,
+    "refreshSec": 10
+  },
+  "trigger": {
+    "mode": "early",
+    "reason": "连续前压"
+  },
+  "opponent": {
+    "controllerSource": "Real Gamepad P3 (winmm)",
+    "recentMoves": [
+      {
+        "seq": 921,
+        "title": "绿冲(前前+重攻击)",
+        "meta": "Real Gamepad P3 (winmm)",
+        "sequence": [
+          "→",
+          "→",
+          "重攻击"
+        ],
+        "isoTime": "2026-03-18T14:52:09+08:00",
+        "text": "右 + 右 + 重攻击"
+      },
+      {
+        "seq": 920,
+        "title": "前 + 必杀技",
+        "meta": "Real Gamepad P3 (winmm)",
+        "sequence": [
+          "→",
+          "必杀技"
+        ],
+        "isoTime": "2026-03-18T14:52:07+08:00",
+        "text": "右 + 必杀技"
+      },
+      {
+        "seq": 919,
+        "title": "上前跳",
+        "meta": "Real Gamepad P3 (winmm)",
+        "sequence": [
+          "↗"
+        ],
+        "isoTime": "2026-03-18T14:52:05+08:00",
+        "text": "上 + 右"
+      }
+    ],
+    "summary": {
+      "totalMoves": 9,
+      "namedMoveCounts": {
+        "轻攻击": 2,
+        "中攻击": 1,
+        "重攻击": 1,
+        "前 + 必杀技": 2,
+        "绿冲(前前+重攻击)": 2,
+        "上前跳": 1
+      },
+      "buttonCounts": {
+        "轻攻击": 2,
+        "中攻击": 1,
+        "重攻击": 3,
+        "必杀技": 2
+      },
+      "directionCounts": {
+        "右": 4,
+        "上前跳": 1
+      },
+      "patternFlags": [
+        "连续前压",
+        "连续绿冲"
+      ]
+    }
+  },
+  "yolo": {
+    "recentStates": [
+      {
+        "label": "driverush",
+        "count": 5
+      },
+      {
+        "label": "attack",
+        "count": 6
+      },
+      {
+        "label": "idle",
+        "count": 2
+      }
+    ],
+    "summary": {
+      "dominantState": "attack",
+      "stateCounts": {
+        "driverush": 5,
+        "attack": 6,
+        "idle": 2
+      },
+      "patternFlags": [
+        "连续前压",
+        "连续绿冲"
+      ]
+    }
+  },
+  "engine": {
+    "currentStyle": "pro",
+    "speedScale": 1.0,
+    "latestAction": "后防御",
+    "latestEvent": "ATTACK_STAND",
+    "params": {
+      "aggression": 0.6,
+      "defense_bias": 0.6,
+      "whiff_punish_bias": 0.9,
+      "throw_bias": 0.5,
+      "anti_air_bias": 0.9,
+      "di_counter_bias": 0.8,
+      "reaction_delay": 4,
+      "randomness": 0.25
+    }
+  }
+}

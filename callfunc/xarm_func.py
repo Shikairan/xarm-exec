@@ -1,0 +1,485 @@
+"""
+封装 xArm-Python-SDK 的笛卡尔接口：get_position / set_position。
+
+需已安装 xarm 包（通常对 xArm-Python-SDK 执行 pip install -e .）。
+
+使用前请先将机械臂上电、连接同一网络，并按官方流程 motion_enable、set_mode、set_state。
+
+``pixel_to_base_live`` 依赖 ``vision_geometry.pixel_to_base``：眼在手上简化链路，平移 ``t_cam_origin_in_tcp_mm`` 需实测或标定，见该模块注释。
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+from xarm.wrapper import XArmAPI
+
+from .vision_geometry import (
+    camera_optical_axis_unit_in_base,
+    pixel_to_base,
+    tcp_pose_align_camera_z_to_target_in_base_mm,
+    tcp_pose_translate_to_center_pixel_in_base_mm,
+)
+
+__all__ = [
+    "XArmAPI",
+    "get_tcp_pose",
+    "set_tcp_pose",
+    "RETURN_TO_INITIAL_TCP_POSE_PARAMS",
+    "return_to_initial_tcp_pose",
+    "pixel_to_base_live",
+    "move_tcp_along_camera_optical_axis",
+    "align_tcp_to_pixel",
+    "align_tcp_to_pixel_from_realsense",
+    "align_tcp_to_pixel_translate_only",
+    "align_tcp_to_pixel_translate_only_from_realsense",
+]
+
+
+def get_tcp_pose(
+    arm: XArmAPI,
+    is_radian: Optional[bool] = None,
+) -> Tuple[int, List[float]]:
+    """
+    读取当前末端（TCP）在基座坐标系下的笛卡尔位姿（封装 XArmAPI.get_position）。
+
+    :param arm: 已连接的 XArmAPI 实例
+    :param is_radian: roll/pitch/yaw 是否以弧度返回；默认与 arm.default_is_radian 一致
+    :return: (code, pose)。code==0 时 pose 为 [x(mm), y, z, roll, pitch, yaw]
+    """
+    return arm.get_position(is_radian=is_radian)
+
+
+def set_tcp_pose(
+    arm: XArmAPI,
+    x: Optional[float] = None,
+    y: Optional[float] = None,
+    z: Optional[float] = None,
+    roll: Optional[float] = None,
+    pitch: Optional[float] = None,
+    yaw: Optional[float] = None,
+    radius: Optional[float] = None,
+    speed: Optional[float] = None,
+    mvacc: Optional[float] = None,
+    mvtime: Optional[float] = None,
+    relative: bool = False,
+    is_radian: Optional[bool] = None,
+    wait: bool = False,
+    timeout: Optional[float] = None,
+    **kwargs: Any,
+) -> int:
+    """
+    在基座坐标系下运动到指定笛卡尔位姿（封装 XArmAPI.set_position）。
+
+    x/y/z 单位为 mm；未显式传入的坐标或姿态分量使用 SDK 内部的 last_used_position。
+
+    :param kwargs: 可传入 motion_type 等，与官方 XArmAPI.set_position 一致
+    :return: API 返回码；详见 xArm-Python-SDK/doc/api/xarm_api_code.md
+    """
+    return arm.set_position(
+        x=x,
+        y=y,
+        z=z,
+        roll=roll,
+        pitch=pitch,
+        yaw=yaw,
+        radius=radius,
+        speed=speed,
+        mvacc=mvacc,
+        mvtime=mvtime,
+        relative=relative,
+        is_radian=is_radian,
+        wait=wait,
+        timeout=timeout,
+        **kwargs,
+    )
+
+
+# 编排 JSON 中 ``return_to_initial_tcp_pose`` 的 ``params`` 应为空；现场改初始位请改此字典。
+RETURN_TO_INITIAL_TCP_POSE_PARAMS: Dict[str, Any] = {
+    "x": 300.0,
+    "y": 0.0,
+    "z": 200.0,
+    "roll": 180.0,
+    "pitch": 0.0,
+    "yaw": 0.0,
+    "is_radian": False,
+    "speed": 100.0,
+    "wait": True,
+}
+
+
+def return_to_initial_tcp_pose(arm: XArmAPI, **kwargs: Any) -> int:
+    """
+    回归到本模块 **``RETURN_TO_INITIAL_TCP_POSE_PARAMS``** 规定的初始/安全笛卡尔位姿（基座系）。
+
+    编排侧不传参：``run_tcp_pose_plan`` 中该步 ``params`` 写 ``{}`` 即可。
+    若 Python 调用传入 ``**kwargs``，则与 ``back_to_start_pose`` 类似，仅覆盖常量中的同名键。
+    """
+    params = dict(RETURN_TO_INITIAL_TCP_POSE_PARAMS)
+    params.update(kwargs)
+    return set_tcp_pose(arm, **params)
+
+
+def pixel_to_base_live(
+    arm: XArmAPI,
+    u: float,
+    v: float,
+    depth: float,
+    rgb_intrinsics: Dict[str, Any],
+    t_cam_origin_in_tcp_mm: Sequence[float],
+    *,
+    pose_is_radian: Optional[bool] = None,
+    depth_unit: str = "mm",
+    R_cam_in_tcp: Optional[Any] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """
+    调用 ``get_tcp_pose`` 获取当前 TCP，再 ``pixel_to_base`` 得到基座系下的点。
+
+    ``pose_is_radian`` 默认与 ``arm.default_is_radian`` 一致，须与读位姿时单位一致。
+    """
+    pr = arm.default_is_radian if pose_is_radian is None else pose_is_radian
+    code, pose = get_tcp_pose(arm, is_radian=pr)
+    if code != 0:
+        return code, {"error": "get_tcp_pose failed", "arm_code": code}
+    return pixel_to_base(
+        u,
+        v,
+        depth,
+        rgb_intrinsics,
+        pose,
+        t_cam_origin_in_tcp_mm,
+        tcp_pose_is_radian=bool(pr),
+        depth_unit=depth_unit,
+        R_cam_in_tcp=R_cam_in_tcp,
+    )
+
+
+def move_tcp_along_camera_optical_axis(
+    arm: XArmAPI,
+    distance_mm: float,
+    *,
+    backward: bool = False,
+    R_cam_in_tcp: Optional[Any] = None,
+    pose_is_radian: Optional[bool] = None,
+    speed: Optional[float] = None,
+    wait: bool = True,
+    dry_run: bool = False,
+    **kwargs: Any,
+) -> Tuple[int, Dict[str, Any]]:
+    """
+    保持 TCP 姿态不变，仅沿相机光轴（相机系 +Z，经 ``R_cam_in_tcp``）在基座系下平移 ``distance_mm`` 毫米。
+
+    ``backward=True`` 时沿光轴反向平移。``dry_run=True`` 只计算目标位姿，不调用 ``set_position``。
+    """
+    pr = arm.default_is_radian if pose_is_radian is None else pose_is_radian
+    code, pose = get_tcp_pose(arm, is_radian=pr)
+    if code != 0:
+        return code, {"error": "get_tcp_pose failed", "arm_code": code}
+
+    R_ct = None if R_cam_in_tcp is None else np.asarray(R_cam_in_tcp, dtype=np.float64).reshape(3, 3)
+    u = camera_optical_axis_unit_in_base(pose, tcp_pose_is_radian=bool(pr), R_cam_in_tcp=R_ct)
+    step = float(distance_mm)
+    if backward:
+        step = -step
+    delta = u * step
+    x, y, z = float(pose[0]), float(pose[1]), float(pose[2])
+    nx = x + float(delta[0])
+    ny = y + float(delta[1])
+    nz = z + float(delta[2])
+    roll, pitch, yaw = float(pose[3]), float(pose[4]), float(pose[5])
+    target_pose: List[float] = [nx, ny, nz, roll, pitch, yaw]
+
+    out: Dict[str, Any] = {
+        "before_pose": list(pose),
+        "target_pose": target_pose,
+        "direction_unit_base": np.asarray(u, dtype=np.float64).tolist(),
+        "delta_mm": [float(delta[0]), float(delta[1]), float(delta[2])],
+    }
+    if dry_run:
+        out["move_code"] = None
+        out["dry_run"] = True
+        return 0, out
+
+    rcx = set_tcp_pose(
+        arm,
+        x=nx,
+        y=ny,
+        z=nz,
+        roll=roll,
+        pitch=pitch,
+        yaw=yaw,
+        is_radian=pr,
+        speed=speed,
+        wait=wait,
+        **kwargs,
+    )
+    out["move_code"] = rcx
+    out["dry_run"] = False
+    return (0 if rcx == 0 else rcx), out
+
+
+def align_tcp_to_pixel(
+    arm: XArmAPI,
+    u: float,
+    v: float,
+    depth: float,
+    rgb_intrinsics: Dict[str, Any],
+    t_cam_origin_in_tcp_mm: Sequence[float],
+    *,
+    pose_is_radian: Optional[bool] = None,
+    depth_unit: str = "mm",
+    R_cam_in_tcp: Optional[Any] = None,
+    world_up: Optional[Any] = None,
+    speed: Optional[float] = None,
+    wait: bool = True,
+    **kwargs: Any,
+) -> Tuple[int, Dict[str, Any]]:
+    """
+    **旋转对准**：TCP **位置不变**，仅调整 **RPY**，使相机光轴指向 (u,v) 对应物点。
+
+    与 ``align_tcp_to_pixel_translate_only``（**姿态不变、仅平移**）二选一。
+
+    须使用 **对齐到彩色图** 的深度与 RGB 内参；``t_cam_origin_in_tcp_mm``、``R_cam_in_tcp`` 须与安装一致。
+    单步近似，大 ``t_cam`` 或深度噪声下可多次调用迭代。
+
+    :return: 成功且运动返回码为 0 时 ``(0, {..., "move_code": 0})``；任一步失败时返回非 0 与 ``error`` 等字段。
+    """
+    pr = arm.default_is_radian if pose_is_radian is None else pose_is_radian
+    code, pose = get_tcp_pose(arm, is_radian=pr)
+    if code != 0:
+        return code, {"error": "get_tcp_pose failed", "arm_code": code}
+
+    pbc, pbdata = pixel_to_base(
+        u,
+        v,
+        depth,
+        rgb_intrinsics,
+        pose,
+        t_cam_origin_in_tcp_mm,
+        tcp_pose_is_radian=bool(pr),
+        depth_unit=depth_unit,
+        R_cam_in_tcp=R_cam_in_tcp,
+    )
+    if pbc != 0:
+        return pbc, pbdata
+
+    P_base = pbdata["P_base_mm"]
+    ac, adata = tcp_pose_align_camera_z_to_target_in_base_mm(
+        pose,
+        P_base,
+        t_cam_origin_in_tcp_mm,
+        tcp_pose_is_radian=bool(pr),
+        R_cam_in_tcp=R_cam_in_tcp,
+        world_up=world_up,
+    )
+    if ac != 0:
+        return ac, adata
+
+    tp = adata["tcp_pose"]
+    rcx = set_tcp_pose(
+        arm,
+        x=tp[0],
+        y=tp[1],
+        z=tp[2],
+        roll=tp[3],
+        pitch=tp[4],
+        yaw=tp[5],
+        is_radian=pr,
+        speed=speed,
+        wait=wait,
+        **kwargs,
+    )
+    out: Dict[str, Any] = {
+        **adata,
+        "pixel_to_base": pbdata,
+        "move_code": rcx,
+    }
+    return (0 if rcx == 0 else rcx), out
+
+
+def align_tcp_to_pixel_translate_only(
+    arm: XArmAPI,
+    u: float,
+    v: float,
+    depth: float,
+    rgb_intrinsics: Dict[str, Any],
+    t_cam_origin_in_tcp_mm: Sequence[float],
+    *,
+    pose_is_radian: Optional[bool] = None,
+    depth_unit: str = "mm",
+    R_cam_in_tcp: Optional[Any] = None,
+    speed: Optional[float] = None,
+    wait: bool = True,
+    dry_run: bool = False,
+    **kwargs: Any,
+) -> Tuple[int, Dict[str, Any]]:
+    """
+    **TCP 姿态不变**，仅平移 (x,y,z)，使 (u,v) 对应物点落在光轴上（投影到图像主点）。
+
+    与 ``align_tcp_to_pixel``（**位置不变、改姿态** 指向目标）不同。
+    """
+    pr = arm.default_is_radian if pose_is_radian is None else pose_is_radian
+    code, pose = get_tcp_pose(arm, is_radian=pr)
+    if code != 0:
+        return code, {"error": "get_tcp_pose failed", "arm_code": code}
+
+    pbc, pbdata = pixel_to_base(
+        u,
+        v,
+        depth,
+        rgb_intrinsics,
+        pose,
+        t_cam_origin_in_tcp_mm,
+        tcp_pose_is_radian=bool(pr),
+        depth_unit=depth_unit,
+        R_cam_in_tcp=R_cam_in_tcp,
+    )
+    if pbc != 0:
+        return pbc, pbdata
+
+    R_ct = None if R_cam_in_tcp is None else np.asarray(R_cam_in_tcp, dtype=np.float64).reshape(3, 3)
+    ac, adata = tcp_pose_translate_to_center_pixel_in_base_mm(
+        pose,
+        pbdata["P_cam_mm"],
+        pbdata["P_base_mm"],
+        t_cam_origin_in_tcp_mm,
+        tcp_pose_is_radian=bool(pr),
+        R_cam_in_tcp=R_ct,
+    )
+    if ac != 0:
+        return ac, adata
+
+    tp = adata["tcp_pose"]
+    out: Dict[str, Any] = {
+        **adata,
+        "pixel_to_base": pbdata,
+    }
+    if dry_run:
+        out["move_code"] = None
+        out["dry_run"] = True
+        return 0, out
+
+    rcx = set_tcp_pose(
+        arm,
+        x=tp[0],
+        y=tp[1],
+        z=tp[2],
+        roll=tp[3],
+        pitch=tp[4],
+        yaw=tp[5],
+        is_radian=pr,
+        speed=speed,
+        wait=wait,
+        **kwargs,
+    )
+    out["move_code"] = rcx
+    out["dry_run"] = False
+    return (0 if rcx == 0 else rcx), out
+
+
+def align_tcp_to_pixel_from_realsense(
+    arm: XArmAPI,
+    u: int,
+    v: int,
+    t_cam_origin_in_tcp_mm: Sequence[float],
+    *,
+    serial: Optional[str] = None,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+    fps: Optional[int] = None,
+    pose_is_radian: Optional[bool] = None,
+    R_cam_in_tcp: Optional[Any] = None,
+    world_up: Optional[Any] = None,
+    speed: Optional[float] = None,
+    wait: bool = True,
+    **kwargs: Any,
+) -> Tuple[int, Dict[str, Any]]:
+    """
+    采 **单帧** 对齐深度与内参，再调用 ``align_tcp_to_pixel``（**旋转对准**：位置不变）。
+
+    依赖 ``pyrealsense2``；平移对准请用 ``align_tcp_to_pixel_translate_only_from_realsense``。
+    """
+    from .camera import get_aligned_depth_and_intrinsics
+
+    dc, cap = get_aligned_depth_and_intrinsics(
+        int(u),
+        int(v),
+        serial=serial,
+        width=width,
+        height=height,
+        fps=fps,
+    )
+    if dc != 0:
+        return dc, cap
+
+    depth_m = float(cap["depth_m"])
+    rgb = cap["rgb"]
+    return align_tcp_to_pixel(
+        arm,
+        float(u),
+        float(v),
+        depth_m,
+        rgb,
+        t_cam_origin_in_tcp_mm,
+        pose_is_radian=pose_is_radian,
+        depth_unit="m",
+        R_cam_in_tcp=R_cam_in_tcp,
+        world_up=world_up,
+        speed=speed,
+        wait=wait,
+        **kwargs,
+    )
+
+
+def align_tcp_to_pixel_translate_only_from_realsense(
+    arm: XArmAPI,
+    u: int,
+    v: int,
+    t_cam_origin_in_tcp_mm: Sequence[float],
+    *,
+    serial: Optional[str] = None,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+    fps: Optional[int] = None,
+    pose_is_radian: Optional[bool] = None,
+    R_cam_in_tcp: Optional[Any] = None,
+    speed: Optional[float] = None,
+    wait: bool = True,
+    dry_run: bool = False,
+    **kwargs: Any,
+) -> Tuple[int, Dict[str, Any]]:
+    """
+    采单帧对齐深度与内参后，调用 ``align_tcp_to_pixel_translate_only``（**仅平移**、姿态不变）。
+    """
+    from .camera import get_aligned_depth_and_intrinsics
+
+    dc, cap = get_aligned_depth_and_intrinsics(
+        int(u),
+        int(v),
+        serial=serial,
+        width=width,
+        height=height,
+        fps=fps,
+    )
+    if dc != 0:
+        return dc, cap
+
+    depth_m = float(cap["depth_m"])
+    rgb = cap["rgb"]
+    return align_tcp_to_pixel_translate_only(
+        arm,
+        float(u),
+        float(v),
+        depth_m,
+        rgb,
+        t_cam_origin_in_tcp_mm,
+        pose_is_radian=pose_is_radian,
+        depth_unit="m",
+        R_cam_in_tcp=R_cam_in_tcp,
+        speed=speed,
+        wait=wait,
+        dry_run=dry_run,
+        **kwargs,
+    )

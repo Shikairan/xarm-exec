@@ -1,0 +1,398 @@
+"""
+相机 + 机械臂便捷封装：在 ``xarm_func`` 之上减少必填参数，并提供绑定 ``XArmAPI`` 的 ``ArmMotion`` 类。
+
+**简单调用（三档）**
+
+1. **位姿**：``move_to_pose(arm, x=..., y=..., ...)`` / ``ArmMotion.move_to_pose`` → 基座笛卡尔运动（封装 ``set_tcp_pose``）。
+2. **像素坐标**（RealSense 单帧自动取深度与内参）：``align_view_by_translation`` / ``align_camera_to_pixel``，或 ``ArmMotion`` 上等价方法。
+3. **像素 + 深度 + RGB 内参**（不经过 RealSense 取流）：``align_pixel_depth_translate`` / ``align_pixel_depth_rotate``，或 ``ArmMotion`` 上等价方法。
+
+其它：沿光轴平移 ``move_along_optical_axis``；回到固定待机位 ``back_to_start_pose``（位姿见 ``BACK_TO_START_POSE_PARAMS``）；回到初始位 ``return_to_initial_tcp_pose``（优先读 ``callfunc/initial_tcp_pose.json``，由 ``test-tool/save_initial_tcp_pose.py`` 生成；缺省或无效时用 ``xarm_func.RETURN_TO_INITIAL_TCP_POSE_PARAMS``）；更底层请用 ``callfunc.xarm_func``。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from xarm.wrapper import XArmAPI
+
+from . import xarm_func
+from .xarm_func import (
+    align_tcp_to_pixel,
+    align_tcp_to_pixel_from_realsense,
+    align_tcp_to_pixel_translate_only,
+    align_tcp_to_pixel_translate_only_from_realsense,
+    move_tcp_along_camera_optical_axis,
+)
+
+__all__ = [
+    "ArmMotion",
+    "BACK_TO_START_POSE_PARAMS",
+    "DEFAULT_T_CAM_ORIGIN_IN_TCP_MM",
+    "INITIAL_TCP_POSE_JSON",
+    "move_to_pose",
+    "back_to_start_pose",
+    "return_to_initial_tcp_pose",
+    "move_along_optical_axis",
+    "align_view_by_translation",
+    "align_camera_to_pixel",
+    "align_pixel_depth_translate",
+    "align_pixel_depth_rotate",
+]
+
+# ``back_to_start_pose`` 使用的固定 TCP 目标（关键字与 ``move_to_pose`` / ``set_tcp_pose`` 一致）；请按现场工作空间修改。
+BACK_TO_START_POSE_PARAMS: Dict[str, Any] = {
+    "x": 300.0,
+    "y": 0.0,
+    "z": 200.0,
+    "roll": 180.0,
+    "pitch": 0.0,
+    "yaw": 0.0,
+    "is_radian": False,
+    "speed": 100.0,
+    "wait": True,
+}
+
+# 默认：相机光心在 TCP 系下的平移 (mm)。眼在手上验证常用非零 tz，可按安装修改或调用时传入 ``t_cam_mm``。
+DEFAULT_T_CAM_ORIGIN_IN_TCP_MM: Tuple[float, float, float] = (0.0, 0.0, 50.0)
+
+# ``return_to_initial_tcp_pose`` 优先从此文件加载；不存在或解析失败时退回 ``xarm_func.RETURN_TO_INITIAL_TCP_POSE_PARAMS``。
+INITIAL_TCP_POSE_JSON = Path(__file__).resolve().parent / "initial_tcp_pose.json"
+
+_INITIAL_POSE_JSON_KEYS = frozenset(
+    {
+        "x",
+        "y",
+        "z",
+        "roll",
+        "pitch",
+        "yaw",
+        "radius",
+        "speed",
+        "mvacc",
+        "mvtime",
+        "relative",
+        "is_radian",
+        "wait",
+        "timeout",
+        "motion_type",
+    }
+)
+
+_logger = logging.getLogger(__name__)
+
+
+def _load_initial_tcp_pose_from_json() -> Optional[Dict[str, Any]]:
+    if not INITIAL_TCP_POSE_JSON.is_file():
+        return None
+    try:
+        with open(INITIAL_TCP_POSE_JSON, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        _logger.warning("无法读取 %s: %s", INITIAL_TCP_POSE_JSON, e)
+        return None
+    if not isinstance(raw, dict):
+        _logger.warning("%s 根类型须为 object", INITIAL_TCP_POSE_JSON)
+        return None
+    params = {k: v for k, v in raw.items() if k in _INITIAL_POSE_JSON_KEYS}
+    if not params:
+        _logger.warning("%s 中无有效 set_tcp_pose 字段，已忽略", INITIAL_TCP_POSE_JSON)
+        return None
+    return params
+
+
+def move_to_pose(arm: XArmAPI, **kwargs: Any) -> int:
+    """按基座笛卡尔位姿运动；未传的坐标/姿态分量由 SDK 沿用上次值。等价 ``xarm_func.set_tcp_pose``。"""
+    return xarm_func.set_tcp_pose(arm, **kwargs)
+
+
+def back_to_start_pose(arm: XArmAPI, **kwargs: Any) -> int:
+    """运动到文件顶部 ``BACK_TO_START_POSE_PARAMS`` 规定的待机位；``**kwargs`` 覆盖其中任意项后再调用 ``move_to_pose``。"""
+    params = dict(BACK_TO_START_POSE_PARAMS)
+    params.update(kwargs)
+    return move_to_pose(arm, **params)
+
+
+def return_to_initial_tcp_pose(arm: XArmAPI, **kwargs: Any) -> int:
+    """
+    运动到 ``INITIAL_TCP_POSE_JSON``（``callfunc/initial_tcp_pose.json``）中的位姿；
+    文件不存在或无效时退回 ``xarm_func.RETURN_TO_INITIAL_TCP_POSE_PARAMS``。
+    编排侧 ``params`` 可为 ``{}``；``**kwargs`` 仅用于 Python 侧覆盖已加载/默认参数字典中的键。
+    """
+    loaded = _load_initial_tcp_pose_from_json()
+    if loaded is not None:
+        params = dict(loaded)
+        params.update(kwargs)
+        return move_to_pose(arm, **params)
+    return xarm_func.return_to_initial_tcp_pose(arm, **kwargs)
+
+
+def move_along_optical_axis(
+    arm: XArmAPI,
+    distance_mm: float,
+    *,
+    backward: bool = False,
+    dry_run: bool = False,
+    speed: Optional[float] = 50.0,
+    **kwargs: Any,
+) -> Tuple[int, Dict[str, Any]]:
+    """
+    沿相机光轴（拍摄中心方向）平移：仅必填 **移动距离** ``distance_mm``（毫米），TCP 姿态不变。
+
+    ``backward=True`` 沿光轴反向；``dry_run=True`` 只算目标位姿不运动。其余关键字转发 ``move_tcp_along_camera_optical_axis``（如 ``R_cam_in_tcp``）。
+    """
+    return ArmMotion(arm).move_along_optical_axis(
+        float(distance_mm),
+        backward=backward,
+        dry_run=dry_run,
+        speed=speed,
+        **kwargs,
+    )
+
+
+def align_view_by_translation(
+    arm: XArmAPI,
+    x: float,
+    y: float,
+    *,
+    t_cam_mm: Sequence[float] = DEFAULT_T_CAM_ORIGIN_IN_TCP_MM,
+    speed: Optional[float] = 50.0,
+    wait: bool = True,
+    dry_run: bool = False,
+    **kwargs: Any,
+) -> Tuple[int, Dict[str, Any]]:
+    """
+    **姿态不变**：仅平移末端，使图像 **(x,y)** 对应物点落在相机光轴上（投影到主点附近）。
+
+    内部单帧对齐深度与内参（需 ``pyrealsense2``）。默认手眼平移 ``DEFAULT_T_CAM_ORIGIN_IN_TCP_MM``，可用 ``t_cam_mm`` 覆盖。
+    """
+    return ArmMotion(arm, default_t_cam_mm=t_cam_mm).align_view_by_translation(
+        x, y, speed=speed, wait=wait, dry_run=dry_run, **kwargs
+    )
+
+
+def align_camera_to_pixel(
+    arm: XArmAPI,
+    x: float,
+    y: float,
+    *,
+    t_cam_mm: Sequence[float] = DEFAULT_T_CAM_ORIGIN_IN_TCP_MM,
+    speed: Optional[float] = 50.0,
+    wait: bool = True,
+    **kwargs: Any,
+) -> Tuple[int, Dict[str, Any]]:
+    """
+    **旋转对准**：**TCP 位置不变**，仅调整姿态，使光轴指向 **(x,y)** 对应物点。
+
+    与 ``align_view_by_translation``（平移、姿态不变）相反；按需二选一。
+
+    内部采一帧对齐深度与内参（需 ``pyrealsense2``）。默认手眼平移 ``DEFAULT_T_CAM_ORIGIN_IN_TCP_MM``，可通过 ``t_cam_mm=(tx,ty,tz)`` 覆盖。
+
+    其它参数（``serial``、``width``/``height``、``R_cam_in_tcp`` 等）通过 ``**kwargs`` 传给 ``align_tcp_to_pixel_from_realsense``。
+    """
+    return ArmMotion(arm, default_t_cam_mm=t_cam_mm).align_camera_to_pixel(
+        x, y, speed=speed, wait=wait, **kwargs
+    )
+
+
+def align_pixel_depth_translate(
+    arm: XArmAPI,
+    u: float,
+    v: float,
+    depth: float,
+    rgb_intrinsics: Dict[str, Any],
+    *,
+    t_cam_mm: Sequence[float] = DEFAULT_T_CAM_ORIGIN_IN_TCP_MM,
+    **kwargs: Any,
+) -> Tuple[int, Dict[str, Any]]:
+    """
+    **像素 + 深度 + 内参**：姿态不变，仅平移使 (u,v) 物点落在光轴上；深度与内参由调用方提供（不经 RealSense 取流）。
+    """
+    return ArmMotion(arm, default_t_cam_mm=t_cam_mm).align_pixel_depth_translate(
+        u, v, depth, rgb_intrinsics, **kwargs
+    )
+
+
+def align_pixel_depth_rotate(
+    arm: XArmAPI,
+    u: float,
+    v: float,
+    depth: float,
+    rgb_intrinsics: Dict[str, Any],
+    *,
+    t_cam_mm: Sequence[float] = DEFAULT_T_CAM_ORIGIN_IN_TCP_MM,
+    **kwargs: Any,
+) -> Tuple[int, Dict[str, Any]]:
+    """
+    **像素 + 深度 + 内参**：TCP 位置不变，改姿态使光轴指向 (u,v) 物点；深度与内参由调用方提供。
+    """
+    return ArmMotion(arm, default_t_cam_mm=t_cam_mm).align_pixel_depth_rotate(
+        u, v, depth, rgb_intrinsics, **kwargs
+    )
+
+
+class ArmMotion:
+    """绑定一台机械臂，统一暴露 ``xarm_func`` 中的运动接口与 ``Movement`` 便捷方法。"""
+
+    def __init__(
+        self,
+        arm: XArmAPI,
+        *,
+        default_t_cam_mm: Sequence[float] = DEFAULT_T_CAM_ORIGIN_IN_TCP_MM,
+    ) -> None:
+        self._arm = arm
+        self._default_t_cam_mm: Sequence[float] = tuple(float(x) for x in default_t_cam_mm)
+
+    @property
+    def arm(self) -> XArmAPI:
+        return self._arm
+
+    @property
+    def default_t_cam_mm(self) -> Tuple[float, ...]:
+        return tuple(self._default_t_cam_mm)
+
+    def move_to_pose(self, **kwargs: Any) -> int:
+        """基座笛卡尔运动；等价 ``set_tcp_pose``。"""
+        return xarm_func.set_tcp_pose(self._arm, **kwargs)
+
+    def back_to_start_pose(self, **kwargs: Any) -> int:
+        """同模块级 ``back_to_start_pose``，使用 ``BACK_TO_START_POSE_PARAMS``；``**kwargs`` 可覆盖默认项。"""
+        return back_to_start_pose(self._arm, **kwargs)
+
+    def return_to_initial_tcp_pose(self, **kwargs: Any) -> int:
+        """同模块级 ``return_to_initial_tcp_pose``；位姿优先来自 ``INITIAL_TCP_POSE_JSON``。"""
+        return return_to_initial_tcp_pose(self._arm, **kwargs)
+
+    def get_tcp_pose(
+        self,
+        is_radian: Optional[bool] = None,
+    ) -> Tuple[int, List[float]]:
+        return xarm_func.get_tcp_pose(self._arm, is_radian=is_radian)
+
+    def set_tcp_pose(self, **kwargs: Any) -> int:
+        return xarm_func.set_tcp_pose(self._arm, **kwargs)
+
+    def pixel_to_base_live(self, *args: Any, **kwargs: Any) -> Tuple[int, Dict[str, Any]]:
+        return xarm_func.pixel_to_base_live(self._arm, *args, **kwargs)
+
+    def move_tcp_along_camera_optical_axis(self, *args: Any, **kwargs: Any) -> Tuple[int, Dict[str, Any]]:
+        return xarm_func.move_tcp_along_camera_optical_axis(self._arm, *args, **kwargs)
+
+    def align_tcp_to_pixel(self, *args: Any, **kwargs: Any) -> Tuple[int, Dict[str, Any]]:
+        return xarm_func.align_tcp_to_pixel(self._arm, *args, **kwargs)
+
+    def align_tcp_to_pixel_translate_only(self, *args: Any, **kwargs: Any) -> Tuple[int, Dict[str, Any]]:
+        return xarm_func.align_tcp_to_pixel_translate_only(self._arm, *args, **kwargs)
+
+    def align_tcp_to_pixel_from_realsense(self, *args: Any, **kwargs: Any) -> Tuple[int, Dict[str, Any]]:
+        return xarm_func.align_tcp_to_pixel_from_realsense(self._arm, *args, **kwargs)
+
+    def align_tcp_to_pixel_translate_only_from_realsense(self, *args: Any, **kwargs: Any) -> Tuple[int, Dict[str, Any]]:
+        return xarm_func.align_tcp_to_pixel_translate_only_from_realsense(self._arm, *args, **kwargs)
+
+    def move_along_optical_axis(
+        self,
+        distance_mm: float,
+        *,
+        backward: bool = False,
+        dry_run: bool = False,
+        speed: Optional[float] = 50.0,
+        **kwargs: Any,
+    ) -> Tuple[int, Dict[str, Any]]:
+        return move_tcp_along_camera_optical_axis(
+            self._arm,
+            float(distance_mm),
+            backward=backward,
+            dry_run=dry_run,
+            speed=speed,
+            **kwargs,
+        )
+
+    def align_view_by_translation(
+        self,
+        x: float,
+        y: float,
+        *,
+        t_cam_mm: Optional[Sequence[float]] = None,
+        speed: Optional[float] = 50.0,
+        wait: bool = True,
+        dry_run: bool = False,
+        **kwargs: Any,
+    ) -> Tuple[int, Dict[str, Any]]:
+        t = self._default_t_cam_mm if t_cam_mm is None else t_cam_mm
+        return align_tcp_to_pixel_translate_only_from_realsense(
+            self._arm,
+            int(round(x)),
+            int(round(y)),
+            t,
+            speed=speed,
+            wait=wait,
+            dry_run=dry_run,
+            **kwargs,
+        )
+
+    def align_camera_to_pixel(
+        self,
+        x: float,
+        y: float,
+        *,
+        t_cam_mm: Optional[Sequence[float]] = None,
+        speed: Optional[float] = 50.0,
+        wait: bool = True,
+        **kwargs: Any,
+    ) -> Tuple[int, Dict[str, Any]]:
+        t = self._default_t_cam_mm if t_cam_mm is None else t_cam_mm
+        return align_tcp_to_pixel_from_realsense(
+            self._arm,
+            int(round(x)),
+            int(round(y)),
+            t,
+            speed=speed,
+            wait=wait,
+            **kwargs,
+        )
+
+    def align_pixel_depth_translate(
+        self,
+        u: float,
+        v: float,
+        depth: float,
+        rgb_intrinsics: Dict[str, Any],
+        *,
+        t_cam_mm: Optional[Sequence[float]] = None,
+        **kwargs: Any,
+    ) -> Tuple[int, Dict[str, Any]]:
+        t = self._default_t_cam_mm if t_cam_mm is None else t_cam_mm
+        return align_tcp_to_pixel_translate_only(
+            self._arm,
+            float(u),
+            float(v),
+            float(depth),
+            rgb_intrinsics,
+            t,
+            **kwargs,
+        )
+
+    def align_pixel_depth_rotate(
+        self,
+        u: float,
+        v: float,
+        depth: float,
+        rgb_intrinsics: Dict[str, Any],
+        *,
+        t_cam_mm: Optional[Sequence[float]] = None,
+        **kwargs: Any,
+    ) -> Tuple[int, Dict[str, Any]]:
+        t = self._default_t_cam_mm if t_cam_mm is None else t_cam_mm
+        return align_tcp_to_pixel(
+            self._arm,
+            float(u),
+            float(v),
+            float(depth),
+            rgb_intrinsics,
+            t,
+            **kwargs,
+        )

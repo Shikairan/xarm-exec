@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "run-xarm/yolo-target-window.schema.json",
+  "title": "Run XArm YOLO Target Window",
+  "description": "供 run-xarm 技能使用：自然语言目标 + YOLO 一帧。v2 为「类名 -> 多个中心点」；v1 为 ultralytics 风格 detections 列表（仍支持）。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "generatedAt", "userTarget", "yolo"],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "enum": ["run-xarm-yolo-target/v1", "run-xarm-yolo-target/v2"]
+    },
+    "generatedAt": { "type": "string", "format": "date-time" },
+    "userTarget": { "type": "string", "minLength": 1 },
+    "yolo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": { "type": "string" },
+        "frameIndex": {
+          "type": "integer",
+          "description": "多帧汇总时帧下标；-1 表示当前包即单帧"
+        },
+        "centersByClass": {
+          "type": "object",
+          "description": "v2：键为识别类别名（如 cup、apple），值为该类别多个实例的中心点列表，每项为 [x, y] 像素坐标",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": { "type": "number" }
+            }
+          }
+        },
+        "detections": {
+          "type": "array",
+          "description": "v1：与 yolo/udp_yolo_receiver 的 detections 项一致",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["class_name", "confidence", "xyxy"],
+            "properties": {
+              "class_id": { "type": "integer" },
+              "class_name": { "type": "string" },
+              "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+              "xyxy": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 4,
+                "maxItems": 4
+              }
+            }
+          }
+        }
+      },
+      "oneOf": [
+        { "required": ["centersByClass"] },
+        { "required": ["detections"] }
+      ]
+    },
+    "constraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dryRunFirst": { "type": "boolean", "default": true },
+        "maxApproachMmPerStep": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 30
+        },
+        "imageWidth": { "type": "integer", "default": 1280 },
+        "imageHeight": { "type": "integer", "default": 720 }
+      }
+    }
+  }
+}

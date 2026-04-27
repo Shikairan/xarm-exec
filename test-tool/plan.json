@@ -1,0 +1,65 @@
+{"schemaVersion": "run-xarm-motion-plan/v1",
+  "summary": "选 apple 距画心较近的中心点 (993.76, 181.01)，先 dry_run 对准再实动，再沿光轴靠近 25mm。",
+  "needsUserConfirm": false,
+  "selected": {
+    "class_name": "apple",
+    "instance_index": 0,
+    "center": [
+      993.76,
+      181.01
+    ],
+    "confidence": null,
+    "xyxy": null
+  },
+  "target_pixel": {
+    "x": 993.76,
+    "y": 181.01
+  },
+  "plan": {
+    "stop_on_error": true,
+    "steps": [
+      {
+        "action": "get_tcp_pose",
+        "params": {
+          "is_radian": false
+        }
+      },
+      {
+        "action": "align_view_by_translation",
+        "params": {
+          "x": 993.76,
+          "y": 181.01,
+          "speed": 50,
+          "wait": true,
+          "dry_run": true
+        }
+      },
+      {
+        "action": "align_view_by_translation",
+        "params": {
+          "x": 993.76,
+          "y": 181.01,
+          "speed": 50,
+          "wait": true,
+          "dry_run": false
+        }
+      },
+      {
+        "action": "move_along_optical_axis",
+        "params": {
+          "distance_mm": 25,
+          "backward": false,
+          "dry_run": false,
+          "speed": 50,
+          "wait": true
+        }
+      },
+      {
+        "action": "get_tcp_pose",
+        "params": {
+          "is_radian": false
+        }
+      }
+    ]
+  }
+}

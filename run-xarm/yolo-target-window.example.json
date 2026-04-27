@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "run-xarm-yolo-target/v2",
+  "generatedAt": "2026-04-21T12:00:00+08:00",
+  "userTarget": "指向苹果",
+  "yolo": {
+    "source": "yolo 一帧：类名 -> 中心点列表",
+    "frameIndex": -1,
+    "centersByClass": {
+      "cup": [[798.84, 413.09]],
+      "apple": [[687.43, 313.47], [681.87, 130.97]],
+      "chair": [[172.76, 315.93], [1176.2, 581.31]]
+    }
+  },
+  "constraints": {
+    "dryRunFirst": true,
+    "maxApproachMmPerStep": 25,
+    "imageWidth": 1280,
+    "imageHeight": 720
+  }
+}

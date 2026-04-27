@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "run-xarm-yolo-target/v1",
+  "generatedAt": "2026-04-21T14:00:00+08:00",
+  "userTarget": "靠近置信度最高的杯子",
+  "yolo": {
+    "source": "ultralytics 风格一帧",
+    "frameIndex": 0,
+    "detections": [
+      {
+        "class_name": "cup",
+        "confidence": 0.91,
+        "xyxy": [400.0, 300.0, 520.0, 480.0]
+      },
+      {
+        "class_name": "bottle",
+        "confidence": 0.45,
+        "xyxy": [900.0, 100.0, 980.0, 400.0]
+      }
+    ]
+  },
+  "constraints": {
+    "dryRunFirst": true,
+    "maxApproachMmPerStep": 20,
+    "imageWidth": 1280,
+    "imageHeight": 720
+  }
+}

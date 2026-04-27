@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "run-xarm-yolo-target/v2",
+  "generatedAt": "2026-04-21T16:00:00+08:00",
+  "userTarget": "只让光轴对准杯子中心，不要靠近",
+  "yolo": {
+    "centersByClass": {
+      "cup": [[798.84, 413.09]]
+    }
+  },
+  "constraints": {
+    "dryRunFirst": true,
+    "maxApproachMmPerStep": 0,
+    "imageWidth": 1280,
+    "imageHeight": 720
+  }
+}
