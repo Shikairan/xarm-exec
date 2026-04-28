@@ -7,7 +7,7 @@
 步骤项除 ``action`` / ``params`` 外可含 ``note``、``description`` 等说明字段，运行器不读取。
 ``run_tcp_pose_plan`` 默认在 ``steps`` **前后**各自动调用一次 ``return_to_initial_tcp_pose``（优先 ``callfunc/initial_tcp_pose.json``，否则 ``xarm_func.RETURN_TO_INITIAL_TCP_POSE_PARAMS``）；若计划**首步**或**末步**已是 ``return_to_initial_tcp_pose``，则在对应端不再重复插入。
 
-``move_along_optical_axis`` 的 ``distance_mm`` 为**目标测距（mm）**闭环，**须**先 ``set_plan_depth_camera``，深度由 ``get_depth_frame`` 轮询/重试读取；详见 ``Movement.move_along_optical_axis`` 与 ``server/README.md``。开环固定位移请用 ``xarm_func.move_tcp_along_camera_optical_axis``。
+``move_along_optical_axis``：若调用 ``run_tcp_pose_plan(..., pipeline=...)`` 并传入已 ``start()`` 的 ``rs.pipeline``，则步骤使用连续深度急停（阈值下限 100mm）；否则（默认）为**目标测距（mm）**闭环，**须**先 ``set_plan_depth_camera``，深度由 ``get_depth_frame`` 读取；详见 ``Movement.move_along_optical_axis`` 与 ``server/README.md``。开环固定位移请用 ``xarm_func.move_tcp_along_camera_optical_axis``。
 ``EXAMPLE_TCP_PLAN`` 覆盖其余 ``ACTION_HANDLERS`` 动作，默认 ``stop_on_error=False`` 便于缺 RealSense 时仍跑完 TCP 演示段。
 """
 
@@ -188,6 +188,7 @@ def run_tcp_pose_plan(
     plan: Dict[str, Any],
     *,
     skip_pre_initial_return: bool = False,
+    pipeline: Any = None,
 ) -> List[Dict[str, Any]]:
     """
     每次执行新计划时：若首步不是 ``return_to_initial_tcp_pose``，则默认先自动调用一次；再依次执行 ``steps``；若末步不是 ``return_to_initial_tcp_pose``，则在全部步骤执行完后（含中途因 ``stop_on_error`` 中止）再自动调用一次。
@@ -197,6 +198,7 @@ def run_tcp_pose_plan(
         - ``steps``（或 ``instructions`` / ``sequence``）：每项为 ``{"action": str, "params": {...}}``；
         - ``stop_on_error``：默认 ``True``；预置回初始位或任一步失败时是否中止后续步骤。
     :param skip_pre_initial_return: 为 ``True`` 时跳过本函数内的**开头**自动回位（供调用方已在外部执行过 ``return_to_initial_tcp_pose`` 时使用）；**末尾**自动回位仍按末步判断执行。
+    :param pipeline: 若非 ``None``，则对每个 ``action`` 为 ``move_along_optical_axis`` 的步骤，在未显式传入 ``params["pipeline"]`` 时注入 ``pipeline=``（例如 ``server/main.py`` 传入 ``RealSenseRgbUdpDepth.pipeline``），以启用连续深度急停模式。
 
     ``action`` 合法取值见 ``ACTION_HANDLERS``（与 ``Movement`` 模块级 API 对齐，外加 ``set_tcp_pose``）。
 
@@ -242,6 +244,8 @@ def run_tcp_pose_plan(
 
         params = dict(step.get("params") or {})
         params.pop("arm", None)
+        if pipeline is not None and action == "move_along_optical_axis":
+            params.setdefault("pipeline", pipeline)
 
         fn = ACTION_HANDLERS[action]
         raw: Any = fn(arm, **params)

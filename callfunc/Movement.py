@@ -7,7 +7,7 @@
 2. **像素坐标**（``set_plan_depth_camera`` 时复用 **单条** RealSense 流取深与内参，避免与 server 双 pipeline 冲突；未注册时 ``camera`` 内单帧开流）：``align_view_by_translation`` / ``align_camera_to_pixel``，或 ``ArmMotion`` 上等价方法。
 3. **像素 + 深度 + RGB 内参**（不经过 RealSense 取流）：``align_pixel_depth_translate`` / ``align_pixel_depth_rotate``，或 ``ArmMotion`` 上等价方法。
 
-其它：沿光轴 ``move_along_optical_axis``（**目标测距** mm，须先 ``set_plan_depth_camera``，见该函数文档；开环位移请用 ``xarm_func.move_tcp_along_camera_optical_axis``）；回到固定待机位 ``back_to_start_pose``；回到初始位 ``return_to_initial_tcp_pose``（优先 ``callfunc/initial_tcp_pose.json``）；更底层请用 ``callfunc.xarm_func``。
+其它：沿光轴 ``move_along_optical_axis``（未传 ``pipeline`` 时为**目标测距**闭环 mm，须 ``set_plan_depth_camera``；传入已 ``start()`` 的 ``pipeline`` 时为连续位移 + 深度阈值急停，阈值下限 100mm；开环固定位移请用 ``xarm_func.move_tcp_along_camera_optical_axis``）；回到固定待机位 ``back_to_start_pose``；回到初始位 ``return_to_initial_tcp_pose``（优先 ``callfunc/initial_tcp_pose.json``）；更底层请用 ``callfunc.xarm_func``。
 """
 
 from __future__ import annotations
@@ -138,16 +138,71 @@ def move_along_optical_axis(
     backward: bool = False,
     dry_run: bool = False,
     speed: Optional[float] = 50.0,
+    pipeline: Any = None,
     **kwargs: Any,
 ) -> Tuple[int, Dict[str, Any]]:
     """
-    沿相机光轴闭环运动，TCP 姿态不变。``distance_mm`` 为采样像素处**目标测距**（毫米），由 ``get_depth_frame`` 等读深闭环直至容差内。
+    沿相机光轴运动，TCP 姿态不变。有两种模式：
 
-    须先通过 ``set_plan_depth_camera`` 注册深度源（如 ``server/main.py`` 在 ``RealSenseRgbUdpDepth.start()`` 后注册）；未注册时返回
-    非 0 及 ``control: "target_depth"``。开环、沿光轴**固定位移**请用 ``xarm_func.move_tcp_along_camera_optical_axis``。
+    - **未传入 ``pipeline``**（默认）：``distance_mm`` 为采样像素处**目标测距**（毫米），由 ``get_plan_depth_camera`` 的深度源读深闭环直至容差内。
+      须先 ``set_plan_depth_camera`` 注册；未注册时返回非 0 及 ``control: "target_depth"``。
+    - **传入 ``pipeline``**（已 ``start()`` 的 ``pyrealsense2.pipeline``）：**不依赖** ``plan_depth_camera``；单次长位移（``wait=False``）并行轮询对齐深度，
+      当采样深度 ≤ 有效阈值时 ``emergency_stop()``，默认再自动清错并就绪（见 ``continuous_optical_depth_stop`` 的 ``recovery`` 与 ``enable_post_depth_recovery``）。
+      有效停车阈值不低于 **100mm**（小于 100 的入参会提升为 100）。此为急停语义，请保守设置 ``speed`` / ``max_travel_mm``。
 
-    可选 ``u``/``v``、``step_mm``、``tolerance_mm``、``max_iterations`` 等见 ``xarm_func.move_tcp_along_camera_optical_axis_to_target_depth``。
+    开环、沿光轴**单次固定位移**（无深度停车）请直接用 ``xarm_func.move_tcp_along_camera_optical_axis``。
+
+    目标闭环可选 ``u``/``v``、``step_mm``、``tolerance_mm``、``max_iterations`` 等见 ``xarm_func.move_tcp_along_camera_optical_axis_to_target_depth``。
+    连续模式可选 ``max_travel_mm``、``poll_timeout_ms``、``max_poll_seconds``、``motion_settle_s``、``verbose``、
+    ``recover_settle_s``、``enable_post_depth_recovery`` 等，见 ``continuous_optical_depth_stop``。
     """
+    if pipeline is not None:
+        from .continuous_optical_depth_stop import continuous_optical_depth_stop
+
+        kw = dict(kwargs)
+        kw.pop("step_mm", None)
+        kw.pop("tolerance_mm", None)
+        kw.pop("max_iterations", None)
+        kw.pop("wait", None)
+
+        u_raw = kw.pop("u", None)
+        v_raw = kw.pop("v", None)
+        u_i = None if u_raw is None else int(round(float(u_raw)))
+        v_i = None if v_raw is None else int(round(float(v_raw)))
+
+        max_travel_mm = float(kw.pop("max_travel_mm", 400.0))
+        poll_timeout_ms = int(kw.pop("poll_timeout_ms", 500))
+        loop_sleep_s = float(kw.pop("loop_sleep_s", 0.0))
+        max_poll_seconds = float(kw.pop("max_poll_seconds", 120.0))
+        motion_settle_s = float(kw.pop("motion_settle_s", 0.25))
+        verbose = bool(kw.pop("verbose", True))
+        recover_settle_s = float(kw.pop("recover_settle_s", 0.1))
+        enable_post_depth_recovery = bool(kw.pop("enable_post_depth_recovery", True))
+        R_cam_in_tcp = kw.pop("R_cam_in_tcp", None)
+        pose_is_radian = kw.pop("pose_is_radian", None)
+
+        return continuous_optical_depth_stop(
+            arm,
+            pipeline,
+            distance_mm=float(distance_mm),
+            speed=float(speed) if speed is not None else 50.0,
+            max_travel_mm=max_travel_mm,
+            backward=backward,
+            dry_run=dry_run,
+            u=u_i,
+            v=v_i,
+            pose_is_radian=pose_is_radian,
+            R_cam_in_tcp=R_cam_in_tcp,
+            poll_timeout_ms=poll_timeout_ms,
+            loop_sleep_s=loop_sleep_s,
+            max_poll_seconds=max_poll_seconds,
+            motion_settle_s=motion_settle_s,
+            verbose=verbose,
+            recover_settle_s=recover_settle_s,
+            enable_post_depth_recovery=enable_post_depth_recovery,
+            **kw,
+        )
+
     cam = get_plan_depth_camera()
     if cam is None:
         return -5, {
@@ -327,6 +382,7 @@ class ArmMotion:
         backward: bool = False,
         dry_run: bool = False,
         speed: Optional[float] = 50.0,
+        pipeline: Any = None,
         **kwargs: Any,
     ) -> Tuple[int, Dict[str, Any]]:
         return move_along_optical_axis(
@@ -335,6 +391,7 @@ class ArmMotion:
             backward=backward,
             dry_run=dry_run,
             speed=speed,
+            pipeline=pipeline,
             **kwargs,
         )
 

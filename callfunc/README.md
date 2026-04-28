@@ -16,7 +16,9 @@
 
 确保机械臂与电脑在同一网段；使用前对臂执行 `motion_enable`、`set_mode(0)`、`set_state(0)`（与官方示例一致）。
 
-在 **`server/main.py` 等已 `set_plan_depth_camera(RealSenseRgbUdpDepth)` 的进程**中，`Movement` 的 `align_view_by_translation`、`align_camera_to_pixel`、`move_along_optical_axis` 会复用该机的**单条** RealSense pipeline（对齐到彩色后的深度 + 内参），不会在 `callfunc/camera` 中再开独立流。
+在 **`server/main.py` 等已 `set_plan_depth_camera(RealSenseRgbUdpDepth)` 的进程**中，`Movement` 的 `align_view_by_translation`、`align_camera_to_pixel`、`move_along_optical_axis`（**未**传入 `pipeline` 时）会复用该机的**单条** RealSense pipeline（对齐到彩色后的深度 + 内参），不会在 `callfunc/camera` 中再开独立流。若调用 `move_along_optical_axis(..., pipeline=<已 start() 的 rs.pipeline>)`，则为连续位移 + 深度阈值急停（有效阈值不低于 100mm），且不依赖 `set_plan_depth_camera`。
+
+「连续光轴 + 深度阈值急停」实现为 [`callfunc/continuous_optical_depth_stop.py`](continuous_optical_depth_stop.py)；命令行入口见 [`test-tool/continuous_optical_depth_stop.py`](../test-tool/continuous_optical_depth_stop.py)。
 
 ## 运行位置
 

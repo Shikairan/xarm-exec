@@ -208,7 +208,7 @@ def main() -> int:
                     if plan is None:
                         continue
                     try:
-                        rows = run_tcp_pose_plan(arm, plan)
+                        rows = run_tcp_pose_plan(arm, plan, pipeline=cam.pipeline)
                     except Exception:
                         logger.exception("run_tcp_pose_plan 失败")
                         continue

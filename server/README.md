@@ -45,13 +45,13 @@ python server/main.py \
 
 ### `move_along_optical_axis`（本进程内）
 
-`server/main.py` 在 `RealSenseRgbUdpDepth.start()` 成功后会调用 `callfunc.plan_depth_camera.set_plan_depth_camera(cam)`。在此状态下，计划中 **`action` 为 `move_along_optical_axis`** 时，**`params.distance_mm` 表示目标测距（毫米）**：在默认采样像素（彩色内参主点，无内参则用深度图中心）处通过 **`get_depth_frame`（非阻塞最新深帧，内部对空帧短重试）**读距离，沿相机光轴小步运动，直到读数进入 **`tolerance_mm`**（默认 2）以内或达到 **`max_iterations`**（默认 80）。
+`server/main.py` 在 `RealSenseRgbUdpDepth.start()` 成功后会调用 `callfunc.plan_depth_camera.set_plan_depth_camera(cam)`，并在执行计划时对 **`run_tcp_pose_plan(arm, plan, pipeline=cam.pipeline)`** 传入当前相机的 **`pipeline`**。因此对计划中 **`action` 为 `move_along_optical_axis`** 的步骤，会启用 **[`Movement.move_along_optical_axis`](../callfunc/Movement.py) 的连续深度急停模式**（单独对该步注入 `pipeline`）：沿光轴单次长位移 + 轮询深度，采样深度 ≤ 有效阈值时 **`emergency_stop`**；有效阈值不低于 **100mm**（详见 [`continuous_optical_depth_stop`](../callfunc/continuous_optical_depth_stop.py)）。这与 **未**传入 `pipeline` 时的「目标测距 + 小步闭环」不同（后者依赖 `get_depth_frame` 与 `step_mm` / `tolerance_mm` 等）。
 
-可选 **`params`** 键：`u` / `v`（采样像素，整数）、`step_mm`（单步最大位移，默认 5）、`tolerance_mm`、`max_iterations`、`speed`、`wait`、`dry_run`（为 `true` 时只读一帧深度并返回差值，不运动）、`R_cam_in_tcp` 等（与 `Movement` 一致）。
+可选 **`params`** 键（连续模式）：`distance_mm`、`speed`、`max_travel_mm`、`max_poll_seconds`、`motion_settle_s`、`u` / `v`、`dry_run`、`backward`、`verbose` 等（与 `Movement` / `continuous_optical_depth_stop` 一致）。JSON 中无法序列化 `pipeline`，由服务端自动注入。
 
-**未**注册 `plan_depth_camera` 时，`move_along_optical_axis` 会**失败**（与「固定位移」无兼容）；开环单步平移请直接使用 `xarm_func.move_tcp_along_camera_optical_axis`。
+**注意**：采集线程与本步骤内的 `pipeline.wait_for_frames` 可能争用同一 `rs.pipeline`；若出现异常帧或阻塞，需评估是否改为纯目标闭环（不传 `pipeline` 的 `run_tcp_pose_plan`）或调整采集架构。
 
-**`align_view_by_translation` / `align_camera_to_pixel`**：在本进程内已 `set_plan_depth_camera` 时，与上文的 `move_along` 一样复用 `RealSenseRgbUdpDepth` 的**同一条** pipeline；深度在采集侧已用 `rs.align(align to color)` 后缓存，与 `callfunc` 的独立单帧开流不并存。
+**`align_view_by_translation` / `align_camera_to_pixel`**：在本进程内已 `set_plan_depth_camera` 时复用 `RealSenseRgbUdpDepth` 的深度缓存与内参；深度在采集侧已对齐到彩色坐标系，与 `callfunc` 的独立单帧开流不并存。
 
 **说明**：若某像素处深度为 0/无效，对齐或目标测距步骤会失败。
 

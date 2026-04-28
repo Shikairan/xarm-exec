@@ -206,6 +206,11 @@ class RealSenseRgbUdpDepth:
     def close(self) -> None:
         self.stop()
 
+    @property
+    def pipeline(self) -> Any:
+        """已 ``start()`` 的 ``pyrealsense2.pipeline``；供 ``Movement.move_along_optical_axis(..., pipeline=...)`` 等与采集线程共享同一设备时使用。"""
+        return self._pipeline
+
     def get_depth_scale(self) -> float:
         """深度单位换算到米（米/深度单位）。"""
         return self._depth_scale
