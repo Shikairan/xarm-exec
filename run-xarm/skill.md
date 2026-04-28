@@ -3,6 +3,7 @@ name: shikairan-run-xarm-nl-yolo-point
 description: >
   在 shikairan 仓库中，根据用户自然语言目标与 YOLO 一帧数据（推荐 v2：类名 -> 多个中心点 [[x,y],...]；
   或 v1：detections+xyxy；或裸字典仅含 centersByClass）编排 xArm：选点、对准光轴、沿光轴靠近。
+  支持复合自然语言（先…再… / 先 A 后 B）：同一帧 centersByClass 中为两类各选一点并编排顺序 steps（找 A→指 A→回初始位→找 B→指 B）；顺序双目标时段间须先 return_to_initial_tcp_pose（见正文）。
   move_along_optical_axis 在「未注册深度源」下为位移 mm，在 server+RealSense 同进程下可为目标测距 mm（见正文）。
   需 RealSense 与已使能机械臂。先中文要点，再唯一 fenced JSON 运动计划块。
 ---
@@ -45,6 +46,7 @@ description: >
 - [yolo-target-window.example-bare-centers.json](yolo-target-window.example-bare-centers.json)（裸字典）
 - [yolo-target-window.example-ambiguous-apples.json](yolo-target-window.example-ambiguous-apples.json)
 - [yolo-target-window.example-align-only.json](yolo-target-window.example-align-only.json)
+- [yolo-target-window.example-dual-target-sequential.json](yolo-target-window.example-dual-target-sequential.json)（**v2**：顺序双目标「先 A 再 B」，与用例 H / 段间 `return_to_initial_tcp_pose` 配套）
 
 ### 顶层必填
 
@@ -114,12 +116,12 @@ description: >
 
 ## 收到输入包后的推理顺序
 
-1. **读 `userTarget`**：提取目标物体类别或描述（中/英/口语）。
+1. **读 `userTarget`**：提取目标物体类别或描述（中/英/口语）。若表达 **顺序双意图**（例如「先找到/指向 A，再找到/指向 B」「先苹果再杯子」「先看杯子再看苹果」），拆成 **有序** 的两个语义目标（类名或别名），后续分别为其选点并编排 **两段** steps（先完整执行第一段再执行第二段）。
 2. **读 YOLO**：
    - **v2**：在 `yolo.centersByClass`（或裸字典顶层）中找与目标语义匹配的 **键**（`cup`/`apple`/…；别名如 杯子→`cup`）。
    - **v1**：在 `yolo.detections` 里按 `class_name` 与 `confidence` 匹配。
 3. **多实例（v2 同键多点）**：同一类名下列表长度可能大于 1。若无上游置信度：默认取 **距图像中心最近** 的 `[x,y]`；若两点距离接近或用户目标含糊，设 `needsUserConfirm: true`，**不要**随机选点。**v1** 仍优先高 `confidence`。
-4. **像素中心**：v2 直接使用选中的 `[x, y]` 作为 `target_pixel`；v2 校验 `0<=x<W`、`0<=y<H`（若提供 `constraints.imageWidth/Height`）。v1 用框中心公式。
+4. **像素中心**：**单目标**时 v2 直接使用选中的 `[x, y]` 作为 `target_pixel`；v2 校验 `0<=x<W`、`0<=y<H`（若提供 `constraints.imageWidth/Height`）。v1 用框中心公式。**顺序双目标**时为两个目标各选一个 `[x,y]`（第一个对应 `selected`/`target_pixel`，第二个记入 `targets`），细节见下条。
 5. **编排动作**（与 Movement 语义对齐）：
    - 先 **`get_tcp_pose`**（可选但推荐）。
    - **`align_view_by_translation`**：参数 `x`,`y` 为像素中心；若 `dryRunFirst` 为真，**第一步**对齐使用 `dry_run: true`，第二步再实动（或仅一步实动由你判断，须在中文中说明）。
@@ -127,7 +129,13 @@ description: >
      - **位移模式**（常见：`test-tool/run_tcp_pose_plan`、未注册 `plan_depth_camera`）：`distance_mm` 为单次沿光轴位移，**不超过** `maxApproachMmPerStep`；禁止单次超大值；可拆成多步小位移。
      - **目标测距模式**（仅 [`server/main.py`](../server/main.py) 同进程已 `set_plan_depth_camera`）：`distance_mm` 为希望达到的**前方测距毫米**（闭环至 `tolerance_mm`）；此时**不要**再用 `maxApproachMmPerStep` 约束 `distance_mm`，应改用 `params.step_mm` 控制单步；须在中文中写明「深度闭环到目标距离」。
    - 结束可再 **`get_tcp_pose`**；异常或用户要求回退时用 **`back_to_start_pose`**。
-6. **禁止**：在无可靠深度与 RGB 内参 dict 时调用 `align_pixel_depth_translate` / `align_pixel_depth_rotate`（见 Movement 文档）。
+6. **顺序双目标**（仅当 `userTarget` 要求 **先后对准两类物体** 时启用；单目标则跳过本节）：
+   - 将两个语义目标映射到 `centersByClass` 的 **两个键**（或 **同类两实例** 时按多实例规则各选一个中心，并区分先后顺序）。
+   - **同一帧**内：先为 **第一个目标**按上文「多实例」规则选 `[x,y]`，再 **独立**为 **第二个目标**选点；两处像素必须与下文 JSON 中 `targets` / `steps` **一致**。
+   - **缺一类、或无法稳定选出两点**：`needsUserConfirm: true`，`plan.steps` 仅为空或 `get_tcp_pose` 等保守步骤；中文写明缺失项。
+   - **编排顺序**：先完整结束 **A 段**（对齐 ± 可选沿轴小步）；**随后必须**插入一步 **`return_to_initial_tcp_pose`**（`params` 可为 `{}`，位姿见 [`callfunc/initial_tcp_pose.json`](../callfunc/initial_tcp_pose.json)）；再开始 **B 段**（对齐 ± 可选靠近）。目的：减少累积误差与姿态漂移，并为对准下一物体提供一致起点。**不得**在缺少段间回初始位时直接对准 B；**不得**交错混入两套 `x,y`。
+   - **「指向」**默认使用 **`align_view_by_translation`**（平移使光轴过像素）；**不**默认改用 [`align_camera_to_pixel`](../callfunc/Movement.py)（仅旋转），除非用户明确要求「只转不平移」「旋转对准」。
+7. **禁止**：在无可靠深度与 RGB 内参 dict 时调用 `align_pixel_depth_translate` / `align_pixel_depth_rotate`（见 Movement 文档）。
 
 ## 决策与安全优先级（默认）
 
@@ -138,7 +146,8 @@ description: >
 
 ## 输出一致性要求
 
-- 中文要点里说的目标物、选中 **中心**（v2）或框（v1）、`(x,y)`，必须与 JSON 内 `selected` / `steps` 参数 **一致**。
+- 中文要点里说的目标物、选中 **中心**（v2）或框（v1）、`(x,y)`，必须与 JSON 内 `selected` / **`targets`** / `steps` 参数 **一致**。
+- **双目标**时：中文须写明 **先后顺序**、**两个** `(x,y)`、**A 段结束后段间回初始位**（`return_to_initial_tcp_pose`），以及每段是否 **`move_along_optical_axis`**；JSON 须含 **`targets`**（推荐）且 `steps` 中含段间回初始位及两段对准像素与之一致。
 - 不要在中文里写「已靠近 50mm」，JSON 里却写 `distance_mm: 5`。
 - 写 `distance_mm` 时须与执行环境一致：**位移 mm** vs **目标测距 mm（server）**，不可混用同一数字两种语义。
 - 不要输出 **多个** JSON 块；**仅一个** fenced JSON。
@@ -149,11 +158,11 @@ description: >
 
 ### 第一部分：中文策略要点
 
-写 **3 到 6 条** 简短中文要点，必须覆盖：
+写 **3 到 8 条** 简短中文要点，必须覆盖：
 
 - 如何从 `userTarget` 映射到所选 **类名键**（v2）或 `class_name`（v1），以及多实例时的 **选点规则**。
-- 所选 **像素中心** `(x,y)`（v2 即某个 `[x,y]`）。
-- 安全与执行顺序（是否先 dry_run、每步最大靠近距离）。
+- **单目标**：所选 **像素中心** `(x,y)`。**顺序双目标**：**两个**像素中心、**先 A 后 B** 的顺序，以及 **A 与 B 之间须先回初始位**（`return_to_initial_tcp_pose`）。
+- 安全与执行顺序（是否先 dry_run、每步最大靠近距离）；双目标时说明 **A 段与 B 段**各自是否靠近，并明确 **段间回初始位**。
 - 若证据不足，明确写 **保守** 做法（例如只对准不靠近、或 `needsUserConfirm`）。
 
 ### 第二部分：JSON 运动计划块
@@ -173,6 +182,7 @@ description: >
     "xyxy": null
   },
   "target_pixel": { "x": 687.43, "y": 313.47 },
+  "targets": null,
   "plan": {
     "stop_on_error": true,
     "steps": []
@@ -184,12 +194,18 @@ description: >
 
 - **v2**：`class_name` 与 `centersByClass` 的键一致；`center` 为选中的 `[x,y]`；`instance_index` 为该键下列表中的下标；无置信度时 **`confidence` / `xyxy` 置 `null`**。
 - **v1**：可填 `confidence` 与 `xyxy`，`center` 可与 `target_pixel` 一致或省略由执行器推断。
+- **`target_pixel`**：与 **第一个（主）目标** 对齐；与旧版单目标消费者兼容。
+
+**可选字段 `targets`（顺序双目标时推荐填写）**：
+
+- 类型：`null`（单目标）或 **有序数组**，每项形如 `{ "order": 1, "class_name": "apple", "instance_index": 0, "center": [x, y] }`（`order` 从 1 递增）。
+- 须与 `plan.steps` 中两段 **`align_view_by_translation`** 的 `x`,`y` **一致**（段间 **`return_to_initial_tcp_pose`** 不改变像素字段）。仅依赖 `steps`、不写 `targets` 亦可，但 **推荐** 填写 `targets` 便于审计。
 
 ### `plan.steps` 规则
 
 - 每项为 `{ "action": string, "params": object }`，与 [`ACTION_HANDLERS`](../callfunc/tcp_pose_runner.py) 键名一致。
 - **`params` 内不得包含 `arm`**。
-- 常用 `action`：`get_tcp_pose`、`align_view_by_translation`、`move_along_optical_axis`、`back_to_start_pose`。
+- 常用 `action`：`get_tcp_pose`、`align_view_by_translation`、`move_along_optical_axis`、`return_to_initial_tcp_pose`、`back_to_start_pose`。顺序双目标时 **A 段结束后、B 段开始前**须编排 **`return_to_initial_tcp_pose`**（[`tcp_pose_runner`](../callfunc/tcp_pose_runner.py) 已注册）。
 - `align_view_by_translation` 的 `params` 使用键 **`x`/`y`**（像素），与 `Movement` 一致。
 
 ### `move_along_optical_axis` 与执行环境
@@ -238,7 +254,7 @@ description: >
 
 | 文件 | 用途 |
 |------|------|
-| [`callfunc/Movement.py`](../callfunc/Movement.py) | `ArmMotion`、对准与沿光轴移动 |
+| [`callfunc/Movement.py`](../callfunc/Movement.py) | `ArmMotion`、`align_view_by_translation`、沿光轴移动；另有 `align_camera_to_pixel`（仅旋转对准，本 Skill **默认不用**） |
 | [`callfunc/tcp_pose_runner.py`](../callfunc/tcp_pose_runner.py) | `ACTION_HANDLERS`、`run_tcp_pose_plan` |
 | [`callfunc/doc/xarm_func.py.md`](../callfunc/doc/xarm_func.py.md) | 使能与 API 码说明 |
 
@@ -376,3 +392,69 @@ description: >
 **输入**：`"chair": [[172.76, 315.93], [1176.2, 581.31]]`（一角与远处另一点）。
 
 **期望**：默认 **距画心更近** 为 `[172.76, 315.93]`；若用户说「右边那把椅子」则应结合 **x 更大** 选 `[1176.2, 581.31]`（须在中文中写明规则）；规则冲突时 `needsUserConfirm: true`。
+
+### 用例 H：顺序双目标（先 A 再 B）
+
+**输入**：`userTarget` 如「先指向苹果再指向杯子」或「先找到苹果对准，再找杯子对准」；同一帧 `yolo.centersByClass` 同时含 `apple` 与 `cup`，各至少一个中心（示例：`"apple": [[687.43, 313.47]]`, `"cup": [[798.84, 413.09]]`）。完整输入包见 [yolo-target-window.example-dual-target-sequential.json](yolo-target-window.example-dual-target-sequential.json)。
+
+**期望**：
+
+- `targets` 含 **两条**（`order` 1 为 apple，`order` 2 为 cup），像素与 **推理顺序**一致。
+- `plan.steps`：**先**完成对 apple 的 `align_view_by_translation`（可先 `dry_run` 再实动），**可选**一小步 `move_along_optical_axis`（若用户仅要求「指向」可省略）；**然后**插入 **`return_to_initial_tcp_pose`**（`params`: `{}`）；**再**对 cup 重复对齐（± 可选靠近）；末尾可加 `get_tcp_pose`。
+- `selected` / `target_pixel` 仍表示 **第一个目标**（apple），与旧消费者兼容。
+
+```json
+{
+  "schemaVersion": "run-xarm-motion-plan/v1",
+  "summary": "顺序：apple 对准后回初始位，再 cup 对准；仅指向、不沿轴靠近。",
+  "needsUserConfirm": false,
+  "selected": {
+    "class_name": "apple",
+    "instance_index": 0,
+    "center": [687.43, 313.47],
+    "confidence": null,
+    "xyxy": null
+  },
+  "target_pixel": { "x": 687.43, "y": 313.47 },
+  "targets": [
+    {
+      "order": 1,
+      "class_name": "apple",
+      "instance_index": 0,
+      "center": [687.43, 313.47]
+    },
+    {
+      "order": 2,
+      "class_name": "cup",
+      "instance_index": 0,
+      "center": [798.84, 413.09]
+    }
+  ],
+  "plan": {
+    "stop_on_error": true,
+    "steps": [
+      { "action": "get_tcp_pose", "params": { "is_radian": false } },
+      {
+        "action": "align_view_by_translation",
+        "params": { "x": 687.43, "y": 313.47, "speed": 50.0, "wait": true, "dry_run": true }
+      },
+      {
+        "action": "align_view_by_translation",
+        "params": { "x": 687.43, "y": 313.47, "speed": 50.0, "wait": true, "dry_run": false }
+      },
+      { "action": "return_to_initial_tcp_pose", "params": {} },
+      {
+        "action": "align_view_by_translation",
+        "params": { "x": 798.84, "y": 413.09, "speed": 50.0, "wait": true, "dry_run": true }
+      },
+      {
+        "action": "align_view_by_translation",
+        "params": { "x": 798.84, "y": 413.09, "speed": 50.0, "wait": true, "dry_run": false }
+      },
+      { "action": "get_tcp_pose", "params": { "is_radian": false } }
+    ]
+  }
+}
+```
+
+**注意**：[`run_tcp_pose_plan`](../callfunc/tcp_pose_runner.py) 仍可能在计划 **首尾**自动插入 `return_to_initial_tcp_pose`；上表「段间回初始位」为 **额外一步**，与首尾自动行为可同时存在；执行器按串联顺序执行即可。

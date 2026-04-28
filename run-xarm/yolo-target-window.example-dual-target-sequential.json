@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "run-xarm-yolo-target/v2",
+  "generatedAt": "2026-04-28T12:00:00+08:00",
+  "userTarget": "先指向苹果再指向杯子",
+  "yolo": {
+    "source": "单帧；顺序双目标：apple 与 cup 各一个中心",
+    "frameIndex": -1,
+    "centersByClass": {
+      "apple": [[687.43, 313.47]],
+      "cup": [[798.84, 413.09]]
+    }
+  },
+  "constraints": {
+    "dryRunFirst": true,
+    "maxApproachMmPerStep": 25,
+    "imageWidth": 1280,
+    "imageHeight": 720
+  }
+}
