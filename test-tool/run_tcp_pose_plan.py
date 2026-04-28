@@ -12,6 +12,9 @@
 或::
 
     python test-tool/run_tcp_pose_plan.py --arm-ip 192.168.1.198 --plan my_plan.json
+
+若计划含 ``move_along_optical_axis``（目标测距闭环），需在同一进程内注册深度源；本脚本可传
+``--udp-url udp://.../`` 以启动 ``RealSenseRgbUdpDepth`` 并 ``set_plan_depth_camera``，与 ``server/main.py`` 行为一致。不传时该步将因未注册而返回 code -5。
 """
 
 from __future__ import annotations
@@ -26,6 +29,8 @@ from typing import Any, Dict, List
 _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
+if str(_ROOT / "rsserver") not in sys.path:
+    sys.path.insert(0, str(_ROOT / "rsserver"))
 
 _SDK = _ROOT / "xArm-Python-SDK"
 if (_SDK / "xarm").is_dir() and str(_SDK) not in sys.path:
@@ -34,6 +39,7 @@ if (_SDK / "xarm").is_dir() and str(_SDK) not in sys.path:
 from xarm.wrapper import XArmAPI  # noqa: E402
 
 from callfunc.Movement import return_to_initial_tcp_pose  # noqa: E402
+from callfunc.plan_depth_camera import clear_plan_depth_camera, set_plan_depth_camera  # noqa: E402
 from callfunc.tcp_pose_runner import run_tcp_pose_plan  # noqa: E402
 
 
@@ -108,6 +114,13 @@ def main() -> int:
         action="store_true",
         help="每步打印完整 JSON 行",
     )
+    p.add_argument(
+        "--udp-url",
+        default=None,
+        metavar="URL",
+        help="RealSense 推流 UDP 目标（与 server 一致，如 udp://10.213.35.42:18080/）。"
+        " 提供时在本进程启动 RealSense 并 set_plan_depth_camera，否则含 move_along_optical_axis 的计划会因未注册深度源而失败 (code -5)。",
+    )
     args = p.parse_args()
 
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING)
@@ -141,8 +154,43 @@ def main() -> int:
         print(f"加载计划失败: {e}", file=sys.stderr)
         return 2
 
+    cam: Any = None
     arm: XArmAPI | None = None
     try:
+        if args.udp_url is not None:
+            from realsense_rgb_udp_depth import RealSenseRgbUdpDepth  # noqa: E402
+
+            cam = RealSenseRgbUdpDepth(str(args.udp_url))
+            cam.start()
+            set_plan_depth_camera(cam)
+            # #region agent log
+            import time as _time
+
+            try:
+                with open(
+                    "/home/isrc/shikairan/.cursor/debug-0621ad.log",
+                    "a",
+                    encoding="utf-8",
+                ) as _df:
+                    _df.write(
+                        json.dumps(
+                            {
+                                "sessionId": "0621ad",
+                                "hypothesisId": "H2",
+                                "location": "run_tcp_pose_plan.py:udp_registered",
+                                "message": "set_plan_depth_camera after RealSense start",
+                                "data": {"udp_url": str(args.udp_url)},
+                                "timestamp": int(_time.time() * 1000),
+                                "runId": "with_udp",
+                            },
+                            ensure_ascii=False,
+                        )
+                        + "\n"
+                    )
+            except OSError:
+                pass
+            # #endregion
+
         arm = _setup_arm(arm_ip)
         init_code = int(return_to_initial_tcp_pose(arm))
         init_success = init_code == 0
@@ -163,6 +211,12 @@ def main() -> int:
         print(f"执行失败: {e}", file=sys.stderr)
         return 3
     finally:
+        if cam is not None:
+            clear_plan_depth_camera()
+            try:
+                cam.stop()
+            except Exception:
+                pass
         if arm is not None:
             try:
                 arm.disconnect()

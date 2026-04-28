@@ -45,13 +45,15 @@ python server/main.py \
 
 ### `move_along_optical_axis`（本进程内）
 
-`server/main.py` 在 `RealSenseRgbUdpDepth.start()` 成功后会调用 `callfunc.plan_depth_camera.set_plan_depth_camera(cam)`。在此状态下，计划中 **`action` 为 `move_along_optical_axis`** 时，**`params.distance_mm` 表示目标测距（毫米）**：在默认采样像素（彩色内参主点，无内参则用深度图中心）处读深度，沿相机光轴小步运动，直到读数进入 **`tolerance_mm`**（默认 2）以内或达到 **`max_iterations`**（默认 80）。
+`server/main.py` 在 `RealSenseRgbUdpDepth.start()` 成功后会调用 `callfunc.plan_depth_camera.set_plan_depth_camera(cam)`。在此状态下，计划中 **`action` 为 `move_along_optical_axis`** 时，**`params.distance_mm` 表示目标测距（毫米）**：在默认采样像素（彩色内参主点，无内参则用深度图中心）处通过 **`get_depth_frame`（非阻塞最新深帧，内部对空帧短重试）**读距离，沿相机光轴小步运动，直到读数进入 **`tolerance_mm`**（默认 2）以内或达到 **`max_iterations`**（默认 80）。
 
 可选 **`params`** 键：`u` / `v`（采样像素，整数）、`step_mm`（单步最大位移，默认 5）、`tolerance_mm`、`max_iterations`、`speed`、`wait`、`dry_run`（为 `true` 时只读一帧深度并返回差值，不运动）、`R_cam_in_tcp` 等（与 `Movement` 一致）。
 
-**未**通过本 server 启动、或未注册深度源时（例如本地 `test-tool/run_tcp_pose_plan.py`），`distance_mm` 仍为**沿光轴的固定位移**（毫米），与原先语义一致。
+**未**注册 `plan_depth_camera` 时，`move_along_optical_axis` 会**失败**（与「固定位移」无兼容）；开环单步平移请直接使用 `xarm_func.move_tcp_along_camera_optical_axis`。
 
-**说明**：当前 `RealSenseRgbUdpDepth` 缓存的深度帧与彩色未做 `rs.align`，默认主点取样为工程近似；若深度在目标像素处为 0/无效，该步会失败（与 `align_view_by_translation` 类似）。
+**`align_view_by_translation` / `align_camera_to_pixel`**：在本进程内已 `set_plan_depth_camera` 时，与上文的 `move_along` 一样复用 `RealSenseRgbUdpDepth` 的**同一条** pipeline；深度在采集侧已用 `rs.align(align to color)` 后缓存，与 `callfunc` 的独立单帧开流不并存。
+
+**说明**：若某像素处深度为 0/无效，对齐或目标测距步骤会失败。
 
 ## 安全说明
 

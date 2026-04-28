@@ -16,6 +16,8 @@
 
 确保机械臂与电脑在同一网段；使用前对臂执行 `motion_enable`、`set_mode(0)`、`set_state(0)`（与官方示例一致）。
 
+在 **`server/main.py` 等已 `set_plan_depth_camera(RealSenseRgbUdpDepth)` 的进程**中，`Movement` 的 `align_view_by_translation`、`align_camera_to_pixel`、`move_along_optical_axis` 会复用该机的**单条** RealSense pipeline（对齐到彩色后的深度 + 内参），不会在 `callfunc/camera` 中再开独立流。
+
 ## 运行位置
 
 在仓库根目录（包含 `callfunc` 与 `xArm-Python-SDK` 的那一层）执行命令，例如：

@@ -2,7 +2,7 @@
 为 ``run_tcp_pose_plan`` / ``Movement.move_along_optical_axis`` 提供可选的进程内深度相机引用。
 
 典型用法：``server/main.py`` 在 ``RealSenseRgbUdpDepth.start()`` 成功后 ``set_plan_depth_camera(cam)``，
-在 ``cam.stop()`` 前 ``clear_plan_depth_camera()``。未注册时 ``move_along_optical_axis`` 仍为固定位移语义。
+在 ``cam.stop()`` 前 ``clear_plan_depth_camera()``。未注册时 ``move_along_optical_axis`` 会失败（需先注册深度源）。
 """
 
 from __future__ import annotations
@@ -22,8 +22,12 @@ __all__ = [
 class PlanDepthCameraProtocol(Protocol):
     """与 ``rsserver.realsense_rgb_udp_depth.RealSenseRgbUdpDepth`` 兼容的最小接口。"""
 
+    def get_depth_frame(self) -> Any:
+        """非阻塞返回最新深度图拷贝 ``numpy.ndarray`` 或尚无数据时 ``None``。"""
+        ...
+
     def get_depth_blocking(self) -> Any:
-        """返回深度图拷贝 ``numpy.ndarray`` 或 ``None``。"""
+        """阻塞至新一帧深度；``numpy.ndarray`` 或 ``None``。沿光轴闭环仅使用 ``get_depth_frame``。"""
         ...
 
     def get_depth_scale(self) -> float:

@@ -15,6 +15,7 @@ serial 字典序取第一台，避免枚举顺序抖动。
     with RealSenseRgbUdpDepth("udp://192.168.1.193:18080/") as cam:
         intr = cam.get_intrinsics()
         print(intr["color"]["fx"], intr["depth"]["fx"])
+        # ``get_depth_frame`` / ``get_depth_blocking`` 为对齐到**彩色**坐标系的深度，与 (u,v) 彩色像素一致
         depth = cam.get_depth_blocking()
         if depth is not None:
             print(depth.shape, depth[depth.shape[0] // 2, depth.shape[1] // 2])
@@ -102,6 +103,8 @@ class RealSenseRgbUdpDepth:
         # 与当前 pipeline 分辨率一致的 color / depth 内参（在 start() 成功启动 pipeline 后写入）
         self._color_intrinsics: Optional[Dict[str, Any]] = None
         self._depth_intrinsics: Optional[Dict[str, Any]] = None
+        # 将深度对齐到彩色流，使缓存深度与 get_color_intrinsics 像素格一致
+        self._align: Any = None
 
     def __enter__(self) -> "RealSenseRgbUdpDepth":
         self.start()
@@ -131,6 +134,7 @@ class RealSenseRgbUdpDepth:
         dev = profile.get_device()
         depth_sensor = dev.first_depth_sensor()
         self._depth_scale = float(depth_sensor.get_depth_scale())
+        self._align = rs.align(rs.stream.color)
 
         self._ffmpeg = subprocess.Popen(
             [
@@ -197,6 +201,7 @@ class RealSenseRgbUdpDepth:
             self._cond.notify_all()
         self._color_intrinsics = None
         self._depth_intrinsics = None
+        self._align = None
 
     def close(self) -> None:
         self.stop()
@@ -224,14 +229,14 @@ class RealSenseRgbUdpDepth:
         return {"color": dict(self._color_intrinsics), "depth": dict(self._depth_intrinsics)}
 
     def get_depth_frame(self) -> Optional[np.ndarray]:
-        """非阻塞返回最新深度帧的拷贝；尚无数据时返回 None。"""
+        """非阻塞返回最新**对齐到彩色**后的深度 z16 数组拷贝，与 ``get_color_intrinsics`` 分辨率一致；尚无数据时返回 None。"""
         with self._lock:
             if self._latest_depth is None:
                 return None
             return self._latest_depth.copy()
 
     def get_depth_blocking(self) -> Optional[np.ndarray]:
-        """阻塞直到采集线程收到新一帧深度，返回拷贝。"""
+        """阻塞直到采集线程收到新一帧**对齐到彩色**后的深度，返回拷贝。"""
         with self._cond:
             if not self._running:
                 if self._latest_depth is not None:
@@ -246,6 +251,7 @@ class RealSenseRgbUdpDepth:
 
     def _capture_loop(self) -> None:
         assert self._ffmpeg is not None
+        assert self._align is not None
         while self._running:
             try:
                 frames = self._pipeline.wait_for_frames(timeout_ms=5000)
@@ -258,7 +264,8 @@ class RealSenseRgbUdpDepth:
                     self._ffmpeg.stdin.write(img.tobytes())
                 except BrokenPipeError:
                     break
-            depth = frames.get_depth_frame()
+            aligned = self._align.process(frames)
+            depth = aligned.get_depth_frame()
             if depth:
                 arr = np.asanyarray(depth.get_data()).copy()
                 with self._lock:

@@ -114,15 +114,26 @@ def build_parser(*, description: str, epilog: str) -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_opt = sub.add_parser("optical", help="沿相机光轴平移 distance_mm 毫米（由当前位姿算光轴）")
+    p_opt = sub.add_parser(
+        "optical",
+        help="沿光轴闭环至目标测距 distance_mm（须本进程已 set_plan_depth_camera）",
+    )
     p_opt.add_argument(
         "--distance-mm",
         type=float,
         default=30.0,
-        help="沿光轴移动距离（毫米），默认 30",
+        help="目标测距（毫米），默认 30",
     )
-    p_opt.add_argument("--backward", action="store_true", help="沿光轴反向")
-    p_opt.add_argument("--dry-run", action="store_true", help="只计算目标位姿，不运动")
+    p_opt.add_argument(
+        "--backward",
+        action="store_true",
+        help="目标闭环中多由深度误差定方向，该标志常被忽略；开环位移见 xarm_func.move_tcp_along_camera_optical_axis",
+    )
+    p_opt.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="只读深度与目标差，不运动",
+    )
 
     p_aln = sub.add_parser(
         "align",
@@ -171,13 +182,18 @@ def run_cli(*, use_realsense: bool) -> int:
         if use_realsense
         else "机械臂像素对准（不连接摄像头：占位内参与默认深度）"
     )
+    _optical_note = (
+        "子命令 optical 的 distance_mm 为「目标测距」，须本进程已 set_plan_depth_camera"
+        "（如与 server 同进程、RealSenseRgbUdpDepth 已 start）。未注册将失败；开环固定位移请用"
+        " xarm_func.move_tcp_along_camera_optical_axis。"
+    )
     epilog = (
-        "连接 RealSense 时 align 系列从相机读取深度与内参。"
+        "连接 RealSense 时 align 系列从相机读取深度与内参。" + _optical_note
         if use_realsense
         else (
             "不连接摄像头：align 系列使用占位内参 "
             f"{DEFAULT_OFFLINE_W}x{DEFAULT_OFFLINE_H} 与默认深度 {DEFAULT_OFFLINE_DEPTH_M} m；"
-            "与相机版参数相同，结果仅作几何链路验证，非真实测量。"
+            "与相机版参数相同，结果仅作几何链路验证，非真实测量。" + _optical_note
         )
     )
     parser = build_parser(description=desc, epilog=epilog)

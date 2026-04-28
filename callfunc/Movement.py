@@ -4,10 +4,10 @@
 **简单调用（三档）**
 
 1. **位姿**：``move_to_pose(arm, x=..., y=..., ...)`` / ``ArmMotion.move_to_pose`` → 基座笛卡尔运动（封装 ``set_tcp_pose``）。
-2. **像素坐标**（RealSense 单帧自动取深度与内参）：``align_view_by_translation`` / ``align_camera_to_pixel``，或 ``ArmMotion`` 上等价方法。
+2. **像素坐标**（``set_plan_depth_camera`` 时复用 **单条** RealSense 流取深与内参，避免与 server 双 pipeline 冲突；未注册时 ``camera`` 内单帧开流）：``align_view_by_translation`` / ``align_camera_to_pixel``，或 ``ArmMotion`` 上等价方法。
 3. **像素 + 深度 + RGB 内参**（不经过 RealSense 取流）：``align_pixel_depth_translate`` / ``align_pixel_depth_rotate``，或 ``ArmMotion`` 上等价方法。
 
-其它：沿光轴 ``move_along_optical_axis``（未注册 ``plan_depth_camera`` 时为固定位移 mm；已注册时为**目标深度 mm** 闭环，见该函数文档）；回到固定待机位 ``back_to_start_pose``；回到初始位 ``return_to_initial_tcp_pose``（优先 ``callfunc/initial_tcp_pose.json``）；更底层请用 ``callfunc.xarm_func``。
+其它：沿光轴 ``move_along_optical_axis``（**目标测距** mm，须先 ``set_plan_depth_camera``，见该函数文档；开环位移请用 ``xarm_func.move_tcp_along_camera_optical_axis``）；回到固定待机位 ``back_to_start_pose``；回到初始位 ``return_to_initial_tcp_pose``（优先 ``callfunc/initial_tcp_pose.json``）；更底层请用 ``callfunc.xarm_func``。
 """
 
 from __future__ import annotations
@@ -141,14 +141,19 @@ def move_along_optical_axis(
     **kwargs: Any,
 ) -> Tuple[int, Dict[str, Any]]:
     """
-    沿相机光轴运动，TCP 姿态不变。
+    沿相机光轴闭环运动，TCP 姿态不变。``distance_mm`` 为采样像素处**目标测距**（毫米），由 ``get_depth_frame`` 等读深闭环直至容差内。
 
-    - **未注册** ``plan_depth_camera``（见 ``callfunc.plan_depth_camera``）时：``distance_mm`` 为沿光轴的**位移**（毫米），
-      ``backward`` / ``dry_run`` 等语义同 ``move_tcp_along_camera_optical_axis``。
-    - **已注册**深度源（如 ``server/main.py`` 在 ``RealSenseRgbUdpDepth.start()`` 后注册）时：``distance_mm`` 表示采样像素处
-      希望达到的**目标测距**（毫米），由深度帧闭环直至进入容差；可选 ``u``/``v``、``step_mm``、``tolerance_mm``、``max_iterations``。
+    须先通过 ``set_plan_depth_camera`` 注册深度源（如 ``server/main.py`` 在 ``RealSenseRgbUdpDepth.start()`` 后注册）；未注册时返回
+    非 0 及 ``control: "target_depth"``。开环、沿光轴**固定位移**请用 ``xarm_func.move_tcp_along_camera_optical_axis``。
+
+    可选 ``u``/``v``、``step_mm``、``tolerance_mm``、``max_iterations`` 等见 ``xarm_func.move_tcp_along_camera_optical_axis_to_target_depth``。
     """
     cam = get_plan_depth_camera()
+    if cam is None:
+        return -5, {
+            "error": "未注册 plan_depth_camera；请先 set_plan_depth_camera(RealSenseRgbUdpDepth 实例) 或等效深度源",
+            "control": "target_depth",
+        }
     kw = dict(kwargs)
     u_raw = kw.pop("u", None)
     v_raw = kw.pop("v", None)
@@ -158,28 +163,19 @@ def move_along_optical_axis(
     tolerance_mm = float(kw.pop("tolerance_mm", 2.0))
     max_iterations = int(kw.pop("max_iterations", 80))
 
-    if cam is not None:
-        return xarm_func.move_tcp_along_camera_optical_axis_to_target_depth(
-            arm,
-            cam,
-            float(distance_mm),
-            backward=backward,
-            dry_run=dry_run,
-            speed=speed,
-            wait=bool(kw.pop("wait", True)),
-            u=u_i,
-            v=v_i,
-            step_mm=step_mm,
-            tolerance_mm=tolerance_mm,
-            max_iterations=max_iterations,
-            **kw,
-        )
-
-    return ArmMotion(arm).move_along_optical_axis(
+    return xarm_func.move_tcp_along_camera_optical_axis_to_target_depth(
+        arm,
+        cam,
         float(distance_mm),
         backward=backward,
         dry_run=dry_run,
         speed=speed,
+        wait=bool(kw.pop("wait", True)),
+        u=u_i,
+        v=v_i,
+        step_mm=step_mm,
+        tolerance_mm=tolerance_mm,
+        max_iterations=max_iterations,
         **kw,
     )
 
@@ -198,7 +194,7 @@ def align_view_by_translation(
     """
     **姿态不变**：仅平移末端，使图像 **(x,y)** 对应物点落在相机光轴上（投影到主点附近）。
 
-    内部单帧对齐深度与内参（需 ``pyrealsense2``）。默认手眼平移 ``DEFAULT_T_CAM_ORIGIN_IN_TCP_MM``，可用 ``t_cam_mm`` 覆盖。
+    内部取对齐深度与彩色内参；同进程已 ``set_plan_depth_camera`` 时与 ``RealSenseRgbUdpDepth`` **同一条** pipeline，否则 ``camera.get_aligned_depth_and_intrinsics`` 单帧开流。默认手眼平移 ``DEFAULT_T_CAM_ORIGIN_IN_TCP_MM``，可用 ``t_cam_mm`` 覆盖。
     """
     return ArmMotion(arm, default_t_cam_mm=t_cam_mm).align_view_by_translation(
         x, y, speed=speed, wait=wait, dry_run=dry_run, **kwargs
@@ -220,9 +216,9 @@ def align_camera_to_pixel(
 
     与 ``align_view_by_translation``（平移、姿态不变）相反；按需二选一。
 
-    内部采一帧对齐深度与内参（需 ``pyrealsense2``）。默认手眼平移 ``DEFAULT_T_CAM_ORIGIN_IN_TCP_MM``，可通过 ``t_cam_mm=(tx,ty,tz)`` 覆盖。
+    内部取深与内参的 pipeline 规则同 ``align_view_by_translation``（有 ``plan_depth_camera`` 时复用单流）。默认手眼平移 ``DEFAULT_T_CAM_ORIGIN_IN_TCP_MM``，可通过 ``t_cam_mm=(tx,ty,tz)`` 覆盖。
 
-    其它参数（``serial``、``width``/``height``、``R_cam_in_tcp`` 等）通过 ``**kwargs`` 传给 ``align_tcp_to_pixel_from_realsense``。
+    其它参数（``serial``、``width``/``height``、``R_cam_in_tcp`` 等）在**未**注册计划相机时传给 ``align_tcp_to_pixel_from_realsense`` 的独立开流；已注册时以注册机为准。
     """
     return ArmMotion(arm, default_t_cam_mm=t_cam_mm).align_camera_to_pixel(
         x, y, speed=speed, wait=wait, **kwargs
@@ -333,7 +329,7 @@ class ArmMotion:
         speed: Optional[float] = 50.0,
         **kwargs: Any,
     ) -> Tuple[int, Dict[str, Any]]:
-        return move_tcp_along_camera_optical_axis(
+        return move_along_optical_axis(
             self._arm,
             float(distance_mm),
             backward=backward,

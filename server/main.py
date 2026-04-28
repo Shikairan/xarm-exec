@@ -193,6 +193,17 @@ def main() -> int:
                         break
                     if message.value is None:
                         continue
+                    raw = message.value
+                    if isinstance(raw, bytes):
+                        try:
+                            raw_text = raw.decode("utf-8")
+                        except UnicodeDecodeError:
+                            raw_text = repr(raw)
+                    else:
+                        raw_text = str(raw)
+                    # 终端直接打印消费到的消息体，便于与机械臂步进日志区分
+                    print(raw_text, flush=True)
+                    logger.info("已消费一条 Kafka 消息 (长度 %s 字符)", len(raw_text))
                     plan = parse_plan_dict(message.value)
                     if plan is None:
                         continue

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -246,6 +247,23 @@ def _median_depth_mm_at_pixel(
     return 0, depth_mm, ""
 
 
+def _poll_depth_frame(
+    cam: Any,
+    *,
+    max_attempts: int = 30,
+    sleep_s: float = 0.02,
+) -> Any:
+    """
+    使用 ``cam.get_depth_frame()`` 非阻塞取最新深帧；为 ``None`` 时短重试，避免启动瞬间无首帧。
+    """
+    for _ in range(int(max_attempts)):
+        f = cam.get_depth_frame()
+        if f is not None:
+            return f
+        time.sleep(float(sleep_s))
+    return None
+
+
 def move_tcp_along_camera_optical_axis_to_target_depth(
     arm: XArmAPI,
     cam: Any,
@@ -270,13 +288,15 @@ def move_tcp_along_camera_optical_axis_to_target_depth(
     与 ``move_tcp_along_camera_optical_axis`` 的单次位移不同：本函数反复读深度并小步 ``set_tcp_pose``，直到
     ``abs(depth_mm - target_depth_mm) <= tolerance_mm`` 或达到 ``max_iterations``。
 
+    深度图通过 ``cam.get_depth_frame()`` 取**最新一帧**（非阻塞；内部对 ``None`` 做短重试），与单独启动 ``rs.pipeline`` 无关。
+
     ``dry_run=True`` 时只读一帧深度并返回当前读数与目标差，不运动。``backward`` 保留参数位，当前闭环方向由深度误差自动决定。
     """
     _ = backward
     scale = float(cam.get_depth_scale())
     intr = cam.get_color_intrinsics()
 
-    frame = cam.get_depth_blocking()
+    frame = _poll_depth_frame(cam)
     if frame is None:
         return -1, {"error": "no depth frame", "control": "target_depth"}
 
@@ -310,7 +330,7 @@ def move_tcp_along_camera_optical_axis_to_target_depth(
         }
 
     for it in range(int(max_iterations)):
-        fb = cam.get_depth_blocking()
+        fb = _poll_depth_frame(cam)
         if fb is None:
             return -1, {"error": "no depth frame", "iterations": trace, "control": "target_depth"}
         dc, depth_mm, err = _median_depth_mm_at_pixel(np.asarray(fb), ui, vi, scale)
@@ -364,7 +384,7 @@ def move_tcp_along_camera_optical_axis_to_target_depth(
                 "control": "target_depth",
             }
 
-    fb_last = cam.get_depth_blocking()
+    fb_last = _poll_depth_frame(cam)
     if fb_last is not None:
         dc_l, depth_last, _ = _median_depth_mm_at_pixel(np.asarray(fb_last), ui, vi, scale)
         last_mm = depth_last if dc_l == 0 else None
@@ -538,6 +558,38 @@ def align_tcp_to_pixel_translate_only(
     return (0 if rcx == 0 else rcx), out
 
 
+def _depth_and_rgb_for_align_from_realsense(
+    u: int,
+    v: int,
+    *,
+    serial: Optional[str] = None,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+    fps: Optional[int] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """
+    若进程内已 ``set_plan_depth_camera``，从该 **单条** RealSense 管道取彩对齐深与内参；否则
+    使用 ``camera.get_aligned_depth_and_intrinsics`` 单帧开流（独立 pipeline，适合无 server 的 CLI）。
+    """
+    from .plan_depth_camera import get_plan_depth_camera
+    from .plan_camera_depth import sample_depth_m_and_rgb_intrinsics_from_plan_camera
+
+    cam = get_plan_depth_camera()
+    if cam is not None:
+        return sample_depth_m_and_rgb_intrinsics_from_plan_camera(cam, int(u), int(v))
+
+    from .camera import get_aligned_depth_and_intrinsics
+
+    return get_aligned_depth_and_intrinsics(
+        int(u),
+        int(v),
+        serial=serial,
+        width=width,
+        height=height,
+        fps=fps,
+    )
+
+
 def align_tcp_to_pixel_from_realsense(
     arm: XArmAPI,
     u: int,
@@ -558,11 +610,10 @@ def align_tcp_to_pixel_from_realsense(
     """
     采 **单帧** 对齐深度与内参，再调用 ``align_tcp_to_pixel``（**旋转对准**：位置不变）。
 
-    依赖 ``pyrealsense2``；平移对准请用 ``align_tcp_to_pixel_translate_only_from_realsense``。
+    已 ``set_plan_depth_camera`` 时复用同一条流（不另开 pipeline）；否则用 ``pyrealsense2`` 单帧开流。
+    平移对准请用 ``align_tcp_to_pixel_translate_only_from_realsense``。
     """
-    from .camera import get_aligned_depth_and_intrinsics
-
-    dc, cap = get_aligned_depth_and_intrinsics(
+    dc, cap = _depth_and_rgb_for_align_from_realsense(
         int(u),
         int(v),
         serial=serial,
@@ -611,10 +662,10 @@ def align_tcp_to_pixel_translate_only_from_realsense(
 ) -> Tuple[int, Dict[str, Any]]:
     """
     采单帧对齐深度与内参后，调用 ``align_tcp_to_pixel_translate_only``（**仅平移**、姿态不变）。
-    """
-    from .camera import get_aligned_depth_and_intrinsics
 
-    dc, cap = get_aligned_depth_and_intrinsics(
+    已 ``set_plan_depth_camera`` 时复用同一条流；否则单帧开流。参见 ``_depth_and_rgb_for_align_from_realsense``。
+    """
+    dc, cap = _depth_and_rgb_for_align_from_realsense(
         int(u),
         int(v),
         serial=serial,

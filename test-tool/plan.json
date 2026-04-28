@@ -1,5 +1,5 @@
 {"schemaVersion": "run-xarm-motion-plan/v1",
-  "summary": "选 apple 距画心较近的中心点 (993.76, 181.01)，先 dry_run 对准再实动，再沿光轴靠近 25mm。",
+  "summary": "选 apple 距画心较近的中心点 (993.76, 181.01)，先 dry_run 对准再实动，再沿光轴闭环至约 25mm 目标测距处。",
   "needsUserConfirm": false,
   "selected": {
     "class_name": "apple",

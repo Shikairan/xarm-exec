@@ -27,7 +27,7 @@ from callfunc.plan_depth_camera import clear_plan_depth_camera, set_plan_depth_c
 
 
 class _FakeDepthCam:
-    """每次 ``get_depth_blocking`` 返回中心像素深度按序列变化（毫米）。"""
+    """每次 ``get_depth_frame`` / ``get_depth_blocking`` 返回中心像素深度按序列变化（毫米）。"""
 
     def __init__(self, depths_mm: list[float]) -> None:
         self._seq = list(depths_mm)
@@ -40,7 +40,7 @@ class _FakeDepthCam:
     def get_color_intrinsics(self) -> dict:
         return {"width": 1280, "height": 720}
 
-    def get_depth_blocking(self) -> np.ndarray | None:
+    def _next_array(self) -> np.ndarray:
         if self._idx >= len(self._seq):
             mm = self._seq[-1]
         else:
@@ -55,6 +55,12 @@ class _FakeDepthCam:
                 if 0 <= vv < h and 0 <= uu < w:
                     arr[vv, uu] = raw
         return arr
+
+    def get_depth_frame(self) -> np.ndarray | None:
+        return self._next_array()
+
+    def get_depth_blocking(self) -> np.ndarray | None:
+        return self.get_depth_frame()
 
 
 class TestMoveAlongTargetDepthStop(unittest.TestCase):
