@@ -1,0 +1,6 @@
+# Eye-to-hand calibration (standalone under rsserver/eye2hand)
+numpy>=1.20
+opencv-contrib-python>=4.7
+pyrealsense2
+PyYAML>=6.0
+xarm>=1.13.0

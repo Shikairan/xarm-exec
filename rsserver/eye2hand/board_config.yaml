@@ -1,0 +1,7 @@
+# Charuco 板参数：打印后务必用卡尺复核边长，并与字典匹配。
+# square_length / marker_length 单位为米（OpenCV 惯例）。
+dictionary: DICT_4X4_50
+squares_x: 7
+squares_y: 5
+square_length: 0.024
+marker_length: 0.012

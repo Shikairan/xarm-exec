@@ -80,6 +80,8 @@ def main() -> int:
     serial = (args.serial or os.environ.get("REALSENSE_SERIAL") or "").strip() or None
 
     cfg = rs.config()
+    print(serial)
+    print(cfg)
     if serial:
         cfg.enable_device(serial)
     cfg.enable_stream(rs.stream.color, args.width, args.height, rs.format.bgr8, args.fps)
